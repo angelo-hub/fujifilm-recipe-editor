@@ -1,0 +1,53 @@
+# The docs site (docs/, Jekyll + Just the Docs) on GitHub Pages. The latest
+# release's firmware is copied into the site so the browser installer can load it
+# (release downloads have no CORS headers, Pages does).
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the latest release's firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p docs/firmware
+          if gh release view --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release download --repo "${{ github.repository }}" --dir docs/firmware \
+              --pattern '*.bin' --pattern 'manifest.json' --pattern 'firmware.json'
+          else
+            echo "no release yet; the installer will say so"
+          fi
+      - uses: actions/configure-pages@v5
+      - uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./docs
+          destination: ./_site
+      - uses: actions/upload-pages-artifact@v3
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
