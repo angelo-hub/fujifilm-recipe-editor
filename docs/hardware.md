@@ -55,3 +55,12 @@ Internal pull-ups, active low: each button connects its GPIO to GND.
 | 0, 3, 45, 46   | strapping pins              |
 | 48             | on-board RGB LED            |
 | 43, 44         | serial console (TX / RX)    |
+
+## Enclosure
+
+A parametric, 3D-printable case lives in
+[`enclosure/`](https://github.com/angelo-hub/fujifilm-recipe-editor/tree/main/enclosure),
+in two variants: `soldered` (a USB-C breakout wired to GPIO 19/20) and `adapter`
+(an OTG adapter inside the case). Its README lists the parts to print, the
+hardware and the USB wiring. It has five switch positions. The firmware reads
+the three on GPIO 4, 5 and 6 described above.
