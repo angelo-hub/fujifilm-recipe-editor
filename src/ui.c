@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "fuji.h"
 #include "oled.h"
+#include "ota.h"
 #include "ptp.h"
 #include "recipes.h"
 
@@ -311,6 +312,23 @@ static void on_button(btn_event_t ev)
     }
 }
 
+// Shown instead of the menus while the phone sends new firmware.
+static void draw_update(void)
+{
+    size_t size = ota_size();
+    int pct = size ? (int)(ota_received() * 100 / size) : 0;
+    oled_clear();
+    title("UPDATING");
+    line(2, "Firmware %d%%", pct);
+    char bar[OLED_COLS + 1];
+    int filled = pct * OLED_COLS / 100;
+    for (int i = 0; i < OLED_COLS; i++) bar[i] = i < filled ? '#' : '.';
+    bar[OLED_COLS] = 0;
+    line(4, "%s", bar);
+    line(6, "Keep the phone near");
+    oled_flush();
+}
+
 void ui_run(void)
 {
     cam_state_t last_state = (cam_state_t)-1;
@@ -339,6 +357,11 @@ void ui_run(void)
             }
         }
         oled_retry();
+        if (ota_active()) {
+            draw_update();
+            vTaskDelay(pdMS_TO_TICKS(250));
+            continue; // buttons wait until the update ends
+        }
         draw();
         btn_event_t ev;
         if (buttons_get(&ev, pdMS_TO_TICKS(250))) on_button(ev);

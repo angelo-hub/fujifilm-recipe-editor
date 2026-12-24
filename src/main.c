@@ -8,6 +8,7 @@
 #include "link.h"
 #include "nvs_flash.h"
 #include "oled.h"
+#include "ota.h"
 #include "ptp.h"
 #include "recipes.h"
 #include "ui.h"
@@ -37,7 +38,8 @@ void app_main(void)
     fuji_init();
     recipes_load();
     ptp_start();
-    link_start(); // Bluetooth: the phone app syncs recipes and writes slots
+    link_start(); // Bluetooth: the phone app syncs recipes, writes slots and updates firmware
+    ota_confirm_boot(); // got this far: keep this firmware rather than roll back
     ESP_LOGI(TAG, "ready: GPIO%d prev, GPIO%d next, GPIO%d ok (hold = back)", PIN_BTN_PREV, PIN_BTN_NEXT, PIN_BTN_OK);
     ui_run();
 }
