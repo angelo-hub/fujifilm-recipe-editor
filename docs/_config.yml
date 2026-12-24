@@ -1,0 +1,16 @@
+title: Fuji Recipe Remote
+description: An ESP32-S3 remote that writes film-simulation recipes into a Fujifilm X-M5's C1–C3 custom slots, with a phone app to sync them.
+baseurl: /fujifilm-recipe-editor
+remote_theme: just-the-docs/just-the-docs@v0.10.1
+plugins:
+  - jekyll-remote-theme
+logo: /assets/icon.svg
+color_scheme: dark
+search_enabled: true
+aux_links:
+  GitHub: https://github.com/angelo-hub/fujifilm-recipe-editor
+  Companion app: https://github.com/angelo-hub/fuji-recipe-sync
+footer_content: MIT licensed. Not affiliated with or endorsed by Fujifilm.
+exclude:
+  - Gemfile
+  - Gemfile.lock
