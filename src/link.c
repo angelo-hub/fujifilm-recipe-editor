@@ -1,24 +1,30 @@
 // The phone app's protocol (fuji-recipe-sync/docs/PROTOCOL.md) over ble.c:
 // one JSON request per line, one reply with the same id, progress events for
 // slot writes and unsolicited camera events. Runs in its own task so a camera
-// write (a few seconds) never blocks the Bluetooth stack.
+// write (a few seconds) never blocks the Bluetooth stack. Firmware updates
+// (ota.*) stream the new image in base64 pieces, one request each.
 #include "link.h"
 
 #include <stdio.h>
 #include <string.h>
 #include "ble.h"
 #include "cJSON.h"
+#include "esp_app_desc.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "fuji.h"
+#include "mbedtls/base64.h"
+#include "ota.h"
 #include "ptp.h"
 #include "recipes.h"
 
 static const char *TAG = "link";
 
-#define FW_VERSION "0.2.0"
 #define NUM_SLOTS 3
+// Raw bytes per ota.data request: 8 KiB is 10.9 KiB of base64, under ble.c's 16 KiB line limit.
+#define OTA_CHUNK 8192
 
 static int s_progress_id; // request id of the slot write in progress
 
@@ -142,7 +148,8 @@ static void op_hello(int id)
     camera_t c;
     camera_status(&c);
     cJSON *r = reply_ok(id);
-    cJSON_AddStringToObject(r, "fw", FW_VERSION);
+    cJSON_AddStringToObject(r, "fw", esp_app_get_description()->version);
+    cJSON_AddBoolToObject(r, "ota", true);
     cJSON_AddItemToObject(r, "camera", camera_json(&c));
     cJSON *lib = cJSON_AddObjectToObject(r, "library");
     cJSON_AddNumberToObject(lib, "count", recipes_count());
@@ -231,6 +238,69 @@ static void op_slot_undo(int id, const cJSON *req)
     else write_and_reply(id, slot, &backup);
 }
 
+// ---------------------------------------------------------------- firmware update
+
+static void op_ota_begin(int id, const cJSON *req)
+{
+    const cJSON *size = cJSON_GetObjectItemCaseSensitive(req, "size");
+    const cJSON *sha = cJSON_GetObjectItemCaseSensitive(req, "sha256");
+    char err[64];
+    if (!cJSON_IsNumber(size) || !cJSON_IsString(sha)) {
+        reply_error(id, "size and sha256 are required");
+        return;
+    }
+    if (ota_begin((size_t)size->valuedouble, sha->valuestring, err, sizeof(err)) != ESP_OK) {
+        reply_error(id, err);
+        return;
+    }
+    cJSON *r = reply_ok(id);
+    cJSON_AddNumberToObject(r, "chunk", OTA_CHUNK);
+    send_json(r);
+}
+
+static void op_ota_data(int id, const cJSON *req)
+{
+    const cJSON *off = cJSON_GetObjectItemCaseSensitive(req, "off");
+    const cJSON *data = cJSON_GetObjectItemCaseSensitive(req, "data");
+    if (!cJSON_IsNumber(off) || !cJSON_IsString(data)) {
+        reply_error(id, "off and data are required");
+        return;
+    }
+    static uint8_t buf[OTA_CHUNK];
+    size_t n = 0;
+    const char *b64 = data->valuestring;
+    if (mbedtls_base64_decode(buf, sizeof(buf), &n, (const unsigned char *)b64, strlen(b64)) != 0) {
+        reply_error(id, "data is not base64 or is over the chunk size");
+        return;
+    }
+    char err[64];
+    if (ota_write((size_t)off->valuedouble, buf, n, err, sizeof(err)) != ESP_OK) {
+        reply_error(id, err);
+        return;
+    }
+    cJSON *r = reply_ok(id);
+    cJSON_AddNumberToObject(r, "received", ota_received());
+    send_json(r);
+}
+
+static void op_ota_end(int id)
+{
+    char err[64];
+    if (ota_finish(err, sizeof(err)) != ESP_OK) {
+        reply_error(id, err);
+        return;
+    }
+    send_json(reply_ok(id));
+    vTaskDelay(pdMS_TO_TICKS(500)); // let the reply go out
+    esp_restart();
+}
+
+static void op_ota_abort(int id)
+{
+    ota_abort();
+    send_json(reply_ok(id));
+}
+
 static void handle(const char *line)
 {
     cJSON *req = cJSON_Parse(line);
@@ -243,13 +313,17 @@ static void handle(const char *line)
     }
     int id = idj->valueint;
     const char *op = opj->valuestring;
-    ESP_LOGI(TAG, "#%d %s", id, op);
+    if (strcmp(op, "ota.data")) ESP_LOGI(TAG, "#%d %s", id, op); // one per 8 KiB: too chatty
     if (!strcmp(op, "hello")) op_hello(id);
     else if (!strcmp(op, "library.get")) op_library_get(id);
     else if (!strcmp(op, "library.put")) op_library_put(id, req);
     else if (!strcmp(op, "slots")) op_slots(id);
     else if (!strcmp(op, "slot.write")) op_slot_write(id, req);
     else if (!strcmp(op, "slot.undo")) op_slot_undo(id, req);
+    else if (!strcmp(op, "ota.begin")) op_ota_begin(id, req);
+    else if (!strcmp(op, "ota.data")) op_ota_data(id, req);
+    else if (!strcmp(op, "ota.end")) op_ota_end(id);
+    else if (!strcmp(op, "ota.abort")) op_ota_abort(id);
     else reply_error(id, "unknown op");
     cJSON_Delete(req);
 }
@@ -267,6 +341,8 @@ static void link_task(void *arg)
         }
         // Tell the phone when the camera comes or goes.
         bool connected = ble_connected();
+        // A half-written image is useless: start over when the phone comes back.
+        if (!connected && ota_active()) ota_abort();
         camera_t c;
         camera_status(&c);
         bool changed = strcmp(c.state, s_cam.state ? s_cam.state : "") || strcmp(c.model, s_cam.model);
