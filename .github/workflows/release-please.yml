@@ -16,9 +16,10 @@ jobs:
   release-please:
     runs-on: ubuntu-latest
     outputs:
-      created: ${{ steps.release.outputs.release_created }}
-      tag: ${{ steps.release.outputs.tag_name }}
-      version: ${{ steps.release.outputs.version }}
+      # The firmware package lives at firmware/, so release-please prefixes its outputs with the path.
+      created: ${{ steps.release.outputs['firmware--release_created'] }}
+      tag: ${{ steps.release.outputs['firmware--tag_name'] }}
+      version: ${{ steps.release.outputs['firmware--version'] }}
     steps:
       - id: release
         uses: googleapis/release-please-action@v4

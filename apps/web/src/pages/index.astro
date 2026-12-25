@@ -1,0 +1,161 @@
+---
+import {
+  CAMERA_SYSTEMS,
+  FILMS,
+  RECIPE_SORTS,
+  SYSTEM_LABELS,
+  type CameraSystem,
+  type RecipeSort,
+} from '@fuji/share'
+import RecipeCard from '../components/RecipeCard.astro'
+import Base from '../layouts/Base.astro'
+import { listRecipes } from '../lib/api'
+
+const systemParam = Astro.url.searchParams.get('system')
+const system = CAMERA_SYSTEMS.includes(systemParam as CameraSystem)
+  ? (systemParam as CameraSystem)
+  : undefined
+// Film simulations only filter Fujifilm recipes.
+const film = system === 'fujifilm' ? (Astro.url.searchParams.get('base') ?? undefined) : undefined
+const tag = Astro.url.searchParams.get('tag') ?? undefined
+const cursor = Astro.url.searchParams.get('cursor') ?? undefined
+const sortParam = Astro.url.searchParams.get('sort')
+const sort: RecipeSort = RECIPE_SORTS.includes(sortParam as RecipeSort)
+  ? (sortParam as RecipeSort)
+  : 'new'
+const page = await listRecipes({ system, base: film, tag, sort, cursor })
+
+const SORT_LABELS: Record<RecipeSort, string> = {
+  new: 'Newest',
+  popular: 'Most added',
+  top: 'Top rated',
+}
+/** The gallery URL for the current filters, with some of them changed. */
+function href(change: { sort?: RecipeSort; tag?: string | null }): string {
+  const q = new URLSearchParams()
+  const nextSort = change.sort ?? sort
+  const nextTag = change.tag === undefined ? tag : change.tag
+  if (system) q.set('system', system)
+  if (film) q.set('base', film)
+  if (nextTag) q.set('tag', nextTag)
+  if (nextSort !== 'new') q.set('sort', nextSort)
+  return `/?${q}`
+}
+const recipes = page?.recipes ?? []
+
+const next = new URLSearchParams()
+if (system) next.set('system', system)
+if (film) next.set('base', film)
+if (tag) next.set('tag', tag)
+if (sort !== 'new') next.set('sort', sort)
+if (page?.nextCursor) next.set('cursor', page.nextCursor)
+Astro.response.headers.set('Cache-Control', 'public, max-age=30')
+---
+
+<Base title="Fuji Recipes">
+  <section class="intro">
+    <h1>Film-simulation recipes</h1>
+    <p class="muted">
+      Shared from the Fuji Recipes app by the people who made them. Open one on your phone to add it
+      to your library, then send it to the remote.
+    </p>
+  </section>
+
+  <form class="filters" method="get">
+    <select name="system" aria-label="Camera">
+      <option value="">All cameras</option>
+      {CAMERA_SYSTEMS.map((s) => (
+        <option value={s} selected={s === system}>
+          {SYSTEM_LABELS[s]}
+        </option>
+      ))}
+    </select>
+    {system === 'fujifilm' && (
+      <select name="base" aria-label="Film simulation">
+        <option value="">All films</option>
+        {FILMS.map((f) => (
+          <option value={f} selected={f === film}>
+            {f}
+          </option>
+        ))}
+      </select>
+    )}
+    {tag && <input type="hidden" name="tag" value={tag} />}
+    {sort !== 'new' && <input type="hidden" name="sort" value={sort} />}
+    <button type="submit">Filter</button>
+    {tag && (
+      <a class="chip" href={href({ tag: null })}>
+        #{tag} ✕
+      </a>
+    )}
+  </form>
+
+  <nav class="sorts" aria-label="Sort">
+    {RECIPE_SORTS.map((s) => (
+      <a href={href({ sort: s })} aria-current={s === sort ? 'page' : undefined}>
+        {SORT_LABELS[s]}
+      </a>
+    ))}
+  </nav>
+
+  {recipes.length === 0 ? (
+    <p class="muted">No recipes here yet.</p>
+  ) : (
+    <div class="grid">
+      {recipes.map((r) => (
+        <RecipeCard recipe={r} />
+      ))}
+    </div>
+  )}
+
+  {page?.nextCursor && (
+    <p class="more">
+      <a href={`/?${next}`}>More recipes →</a>
+    </p>
+  )}
+</Base>
+
+<style>
+  .sorts {
+    display: flex;
+    gap: 16px;
+    margin: -8px 0 20px;
+    font-size: 0.95rem;
+  }
+  .sorts a {
+    color: var(--muted);
+    text-decoration: none;
+  }
+  .sorts a[aria-current='page'] {
+    color: var(--fg);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 6px;
+  }
+  .intro {
+    padding: 24px 0 8px;
+  }
+  .intro h1 {
+    margin: 0 0 4px;
+    font-size: 1.8rem;
+  }
+  .intro p {
+    margin: 0;
+    max-width: 60ch;
+  }
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin: 16px 0 24px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 16px;
+  }
+  .more {
+    margin-top: 24px;
+  }
+</style>

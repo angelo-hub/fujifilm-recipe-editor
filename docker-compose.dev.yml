@@ -1,0 +1,61 @@
+# Local services for apps/api: Postgres and RustFS (an S3-compatible stand-in
+# for Cloudflare R2, as in CollabSync). Start with `pnpm services:up`.
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: fuji_recipes
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Console at http://localhost:9001/rustfs/console/ (minioadmin / minioadmin123).
+  rustfs:
+    image: rustfs/rustfs:1.0.4
+    environment:
+      RUSTFS_ACCESS_KEY: minioadmin
+      RUSTFS_SECRET_KEY: minioadmin123
+      RUSTFS_ADDRESS: ':9000'
+      RUSTFS_CONSOLE_ENABLE: 'true'
+      RUSTFS_CONSOLE_ADDRESS: ':9001'
+    ports:
+      - '9000:9000'
+      - '9001:9001'
+    volumes:
+      - rustfs_data:/data
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:9000/health/live']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # One-shot: create the bucket with anonymous reads under images/ (like an R2
+  # bucket with a public custom domain). Staged uploads under tmp/ stay private.
+  createbucket:
+    image: amazon/aws-cli:2.39.7
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin123
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - |
+        set -e
+        s3() { aws --endpoint-url http://rustfs:9000 s3api "$$@"; }
+        s3 head-bucket --bucket fuji-recipes 2>/dev/null || s3 create-bucket --bucket fuji-recipes
+        s3 put-bucket-policy --bucket fuji-recipes --policy '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::fuji-recipes/images/*"]}]}'
+
+volumes:
+  postgres_data:
+  rustfs_data:

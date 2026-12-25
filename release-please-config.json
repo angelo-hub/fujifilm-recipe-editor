@@ -4,7 +4,7 @@
   "bump-minor-pre-major": true,
   "bump-patch-for-minor-pre-major": false,
   "packages": {
-    ".": {
+    "firmware": {
       "release-type": "simple",
       "package-name": "fuji-recipe-remote",
       "changelog-path": "CHANGELOG.md"

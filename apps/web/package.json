@@ -1,0 +1,23 @@
+{
+  "name": "@fuji/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The public recipe gallery: Astro, rendered on the server, no client JavaScript, no trackers",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "start": "node dist/server/entry.mjs",
+    "typecheck": "astro check"
+  },
+  "dependencies": {
+    "@astrojs/node": "^11.2.2",
+    "@fuji/share": "workspace:*",
+    "astro": "^7.5.3"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "typescript": "^5.9.3"
+  }
+}

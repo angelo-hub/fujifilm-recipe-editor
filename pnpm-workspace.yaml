@@ -1,0 +1,13 @@
+packages:
+  - apps/*
+  - packages/*
+  - firmware
+
+# pnpm 12 refuses install scripts that aren't listed here.
+allowBuilds:
+  # lefthook's install script wires the git hooks.
+  lefthook: true
+  esbuild: true
+  # Its install script only builds libvips from source when no prebuilt @img/sharp-<platform>
+  # binary matches; macOS and linux (glibc, in the Docker image) both have one.
+  sharp: false

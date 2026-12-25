@@ -1,0 +1,81 @@
+---
+import Base from '../layouts/Base.astro'
+---
+
+<Base title="Privacy · Fuji Recipes">
+  <article class="prose">
+    <h1>Privacy</h1>
+    <p>
+      The Fuji Recipes app and the remote work entirely on your phone and the device. Your recipe
+      library stays on them. Nothing reaches this site unless you choose to share a recipe.
+    </p>
+    <h2>When you share a recipe</h2>
+    <ul>
+      <li>
+        We store the recipe's settings and the title, description, tags, camera and display name you
+        enter. All of them are optional apart from the settings.
+      </li>
+      <li>
+        Sample photos are re-encoded before they are published. Every piece of metadata in the file,
+        including EXIF, GPS location, camera serial number and capture time, is removed, and the
+        photo is resized to at most 2048 pixels on its longest side.
+      </li>
+      <li>
+        There are no accounts. Your phone keeps a private key for each recipe you share, and only
+        that key can edit or delete it. We store a one-way hash of the key, not the key itself.
+      </li>
+    </ul>
+    <h2>Ratings, reviews and "added to library"</h2>
+    <ul>
+      <li>
+        The app makes a random device key the first time you share, rate or add a recipe and keeps
+        it on your phone. It isn't derived from your phone's hardware, and deleting the app deletes
+        it.
+      </li>
+      <li>
+        The server never stores the key itself, only keyed hashes of it, and a different hash for
+        every recipe. That is enough to count one rating and one library add per person and to stop
+        you rating your own recipe, but no record links what one phone rated or added across
+        recipes.
+      </li>
+      <li>
+        A review shows its rating, its text and the name you typed, if any. When you add a shared
+        recipe to your library, the app tells the server, and the server adds one to that recipe's
+        count. It stores no time or other detail with it. You can turn this off in the app.
+      </li>
+      <li>
+        To stop spam, each phone can share 10 recipes, upload 40 photos and post 50 reviews a day.
+        Each count covers one day and is deleted the day after next, by a cleanup that runs every
+        few minutes.
+      </li>
+    </ul>
+    <h2>What we don't collect</h2>
+    <ul>
+      <li>
+        No email address or account is needed. A display name is only stored if you type one, and it
+        is shown publicly with your recipe or review.
+      </li>
+      <li>No cookies, analytics, advertising or third-party scripts on this site.</li>
+      <li>
+        We don't store IP addresses. To slow down spam, the server counts recent uploads per
+        connection in memory, under a salted hash that is thrown away when the server restarts.
+      </li>
+    </ul>
+    <h2>Deleting</h2>
+    <p>
+      Delete a shared recipe from the app and it is removed from the database, and its photos from
+      storage, right away. To report someone else's recipe, use the link on its page.
+    </p>
+    <h2>Where it runs</h2>
+    <p>The site and database are hosted on Railway. Photos are stored on Cloudflare R2.</p>
+  </article>
+</Base>
+
+<style>
+  .prose {
+    max-width: 68ch;
+  }
+  .prose h1 {
+    margin-top: 24px;
+  }
+</style>

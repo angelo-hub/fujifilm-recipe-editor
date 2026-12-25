@@ -1,0 +1,299 @@
+---
+import { appImportLink, describeSettings, summarizeSettings, SYSTEM_LABELS } from '@fuji/share'
+import Base from '../../../layouts/Base.astro'
+import { getRecipe, listReviews } from '../../../lib/api'
+import { libraryLabel, ratingLabel } from '../../../lib/stats'
+
+const recipe = await getRecipe(Astro.params.id ?? '')
+if (!recipe) return new Response('Not found', { status: 404 })
+const REPORT_MESSAGES: Record<string, string> = {
+  sent: 'Thanks, the report was sent.',
+  limited: 'Too many reports from your connection just now. Please try again later.',
+  failed: "The report couldn't be sent. Please try again.",
+  empty: 'Please say what is wrong before sending.',
+}
+const reportStatus = Astro.url.searchParams.get('report')
+const reportMessage = reportStatus ? REPORT_MESSAGES[reportStatus] : undefined
+const reported = reportStatus === 'sent'
+const reviewCursor = Astro.url.searchParams.get('reviews') ?? undefined
+const reviews = (await listReviews(recipe.id, reviewCursor)) ?? { reviews: [], nextCursor: null }
+const stats = [ratingLabel(recipe.stats), libraryLabel(recipe.stats)].filter(Boolean).join(' · ')
+const stars = (n: number) => '★'.repeat(n) + '☆'.repeat(5 - n)
+Astro.response.headers.set('Cache-Control', 'public, max-age=30')
+---
+
+<Base
+  title={`${recipe.title} · Fuji Recipes`}
+  description={summarizeSettings(recipe.settings)}
+  image={recipe.images[0]?.url}
+>
+  <article>
+    <header>
+      <h1>{recipe.title}</h1>
+      <p class="muted">
+        {summarizeSettings(recipe.settings)}
+        {recipe.author && <> · by {recipe.author}</>}
+        {recipe.camera && <> · {recipe.camera}</>}
+      </p>
+      {stats && <p class="stats">{stats}</p>}
+      {recipe.tags.length > 0 && (
+        <p class="tags">
+          {recipe.tags.map((t) => (
+            <a class="chip" href={`/?tag=${encodeURIComponent(t)}`}>
+              #{t}
+            </a>
+          ))}
+        </p>
+      )}
+    </header>
+
+    {recipe.images.length > 0 && (
+      <section class="photos" aria-label="Sample photos">
+        {recipe.images.map((img) => (
+          <figure>
+            <img
+              src={img.url}
+              alt={img.caption ?? `Sample photo for ${recipe.title}`}
+              width={img.width}
+              height={img.height}
+              loading="lazy"
+            />
+            {(img.caption || img.subjects.length > 0) && (
+              <figcaption>
+                {img.caption}
+                {img.subjects.map((s) => (
+                  <span class="chip">{s}</span>
+                ))}
+              </figcaption>
+            )}
+          </figure>
+        ))}
+      </section>
+    )}
+
+    <div class="columns">
+      <section>
+        <h2>Settings</h2>
+        <dl class="settings">
+          {describeSettings(recipe.settings).map((l) => (
+            <div>
+              <dt>{l.label}</dt>
+              <dd>{l.value}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+      <aside>
+        {recipe.settings.system === 'fujifilm' ? (
+          <>
+            <a class="open" href={appImportLink(recipe.settings.recipe)}>
+              Open in the app
+            </a>
+            <p class="muted small">
+              On a phone with Fuji Recipes installed. You can also type the settings in on the
+              camera.
+            </p>
+          </>
+        ) : (
+          <p class="muted small manual">
+            A {SYSTEM_LABELS[recipe.settings.system]} look. Set these in the camera's menu: the
+            remote only writes Fujifilm recipes for now.
+          </p>
+        )}
+        {recipe.description && <p class="description">{recipe.description}</p>}
+        <p class="muted small">
+          Shared {new Date(recipe.createdAt).toLocaleDateString('en', { dateStyle: 'medium' })}
+        </p>
+        {reportMessage && (
+          <p class="muted small" id="report" role="status">
+            {reportMessage}
+          </p>
+        )}
+        {!reported && (
+          <details class="report" open={reportStatus !== null}>
+            <summary class="muted small">Report this recipe</summary>
+            <form method="post" action={`/r/${recipe.id}/report`}>
+              <textarea
+                name="reason"
+                required
+                maxlength="500"
+                rows="3"
+                placeholder="What's wrong with it?"
+              ></textarea>
+              <button type="submit">Send report</button>
+            </form>
+          </details>
+        )}
+      </aside>
+    </div>
+
+    <section class="reviews" id="reviews">
+      <h2>Reviews</h2>
+      {reviews.reviews.length === 0 ? (
+        <p class="muted">No reviews yet. Rate it from the app once you've shot with it.</p>
+      ) : (
+        <ul>
+          {reviews.reviews.map((r) => (
+            <li>
+              <p class="review-head">
+                <span class="stars" aria-label={`${r.rating} out of 5`}>
+                  {stars(r.rating)}
+                </span>
+                <span class="muted">
+                  {r.author ?? 'Anonymous'} ·{' '}
+                  {new Date(r.createdAt).toLocaleDateString('en', { dateStyle: 'medium' })}
+                </span>
+              </p>
+              {r.body && <p class="description">{r.body}</p>}
+              <details class="report">
+                <summary class="muted small">Report</summary>
+                <form method="post" action={`/r/${recipe.id}/report`}>
+                  <input type="hidden" name="reviewId" value={r.id} />
+                  <textarea
+                    name="reason"
+                    required
+                    maxlength="500"
+                    rows="2"
+                    placeholder="What's wrong with this review?"
+                  ></textarea>
+                  <button type="submit">Send report</button>
+                </form>
+              </details>
+            </li>
+          ))}
+        </ul>
+      )}
+      {reviews.nextCursor && (
+        <p>
+          <a href={`/r/${recipe.id}?reviews=${encodeURIComponent(reviews.nextCursor)}#reviews`}>
+            Older reviews →
+          </a>
+        </p>
+      )}
+    </section>
+  </article>
+</Base>
+
+<style>
+  .stats {
+    font-weight: 600;
+  }
+  .reviews {
+    margin-top: 40px;
+    max-width: 68ch;
+  }
+  .reviews ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+  }
+  .reviews li {
+    border-top: 1px solid var(--line);
+    padding: 12px 0;
+  }
+  .review-head {
+    display: flex;
+    gap: 12px;
+    align-items: baseline;
+    margin: 0 0 4px;
+  }
+  .stars {
+    color: var(--accent);
+    letter-spacing: 0.05em;
+  }
+  header h1 {
+    margin: 24px 0 4px;
+  }
+  header p {
+    margin: 0 0 8px;
+  }
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .photos {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 12px;
+    margin: 24px 0;
+  }
+  figure {
+    margin: 0;
+  }
+  figure img {
+    width: 100%;
+    height: auto;
+    border-radius: var(--radius);
+    display: block;
+  }
+  figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    font-size: 0.85rem;
+    color: var(--muted);
+    margin-top: 6px;
+  }
+  .columns {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    gap: 32px;
+  }
+  @media (max-width: 720px) {
+    .columns {
+      grid-template-columns: 1fr;
+    }
+  }
+  .settings {
+    margin: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--card);
+  }
+  .settings div {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--line);
+  }
+  .settings div:first-child {
+    border-top: 0;
+  }
+  dt {
+    color: var(--muted);
+  }
+  dd {
+    margin: 0;
+    font-weight: 600;
+    text-align: right;
+  }
+  .open {
+    display: block;
+    text-align: center;
+    padding: 10px 16px;
+    background: var(--accent);
+    color: var(--bg);
+    border-radius: 8px;
+    font-weight: 600;
+    text-decoration: none;
+    margin-top: 52px;
+  }
+  .manual {
+    margin-top: 52px;
+  }
+  .small {
+    font-size: 0.85rem;
+  }
+  .description {
+    white-space: pre-line;
+  }
+  .report form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+  }
+</style>

@@ -38,10 +38,11 @@ The firmware is ESP-IDF, built with [PlatformIO](https://platformio.org):
 
 ```sh
 pip install platformio
+cd firmware
 pio run -t upload -t monitor
 ```
 
-`data/recipes.json` is the starter recipe list built into the firmware. The phone
+`firmware/data/recipes.json` is the starter recipe list built into the firmware. The phone
 app replaces it on the device, and the device keeps what the app sent.
 
 ## Upgrading from 0.2.0

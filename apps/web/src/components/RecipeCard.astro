@@ -1,0 +1,83 @@
+---
+import { baseOf, summarizeSettings, type SharedRecipe } from '@fuji/share'
+import { libraryLabel, ratingLabel } from '../lib/stats'
+
+interface Props {
+  recipe: SharedRecipe
+}
+const { recipe } = Astro.props
+const cover = recipe.images[0]
+const stats = [ratingLabel(recipe.stats), libraryLabel(recipe.stats)].filter(Boolean).join(' · ')
+---
+
+<a class="card" href={`/r/${recipe.id}`}>
+  <div class="cover">
+    {cover ? (
+      <img
+        src={cover.url}
+        alt={cover.caption ?? `Sample photo for ${recipe.title}`}
+        width={cover.width}
+        height={cover.height}
+        loading="lazy"
+      />
+    ) : (
+      <span class="film">{baseOf(recipe.settings)}</span>
+    )}
+  </div>
+  <div class="body">
+    <strong>{recipe.title}</strong>
+    <span class="muted">{summarizeSettings(recipe.settings)}</span>
+    {recipe.author && <span class="muted by">by {recipe.author}</span>}
+    {stats && <span class="stats">{stats}</span>}
+  </div>
+</a>
+
+<style>
+  .card {
+    display: flex;
+    flex-direction: column;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+    color: inherit;
+    text-decoration: none;
+  }
+  .card:hover {
+    border-color: var(--muted);
+  }
+  .cover {
+    aspect-ratio: 3 / 2;
+    background: var(--line);
+    display: grid;
+    place-items: center;
+  }
+  .cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .film {
+    color: var(--muted);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 12px;
+    font-size: 0.9rem;
+  }
+  .body strong {
+    font-size: 1rem;
+  }
+  .by {
+    font-size: 0.8rem;
+  }
+  .stats {
+    font-size: 0.8rem;
+    margin-top: 4px;
+  }
+</style>

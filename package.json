@@ -1,0 +1,28 @@
+{
+  "name": "fujifilm-recipe-editor",
+  "private": true,
+  "description": "Fuji Recipe Remote monorepo: ESP32-S3 firmware, enclosure, docs, and the opt-in recipe sharing site and API",
+  "license": "MIT",
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "lint": "oxlint",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "services:up": "docker compose -f docker-compose.dev.yml up -d",
+    "services:down": "docker compose -f docker-compose.dev.yml down",
+    "hooks": "lefthook install"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "lefthook": "^2.3.3",
+    "oxfmt": "^0.84.0",
+    "oxlint": "^1.99.0",
+    "turbo": "^2.11.17",
+    "typescript": "^5.9.3"
+  },
+  "packageManager": "pnpm@12.16.1"
+}
