@@ -5,6 +5,26 @@ import { recipeSchema } from './recipe.ts'
 // publishes a recipe. Publishing returns a manage token that only the phone
 // keeps, and the server stores just its hash. There are no accounts, no email
 // addresses and no cookies. The token is the only way to edit or delete.
+//
+// Writes also carry an anonymous device key (DEVICE_KEY_HEADER): random bytes
+// the app makes once and keeps on the phone, never derived from the hardware.
+// The server only stores keyed hashes of it. Those hashes are scoped per recipe
+// for reviews and library adds, so one device's activity can't be linked across
+// recipes, and scoped per day for upload limits. The key lets the server count
+// one rating and one library add per person, and cap uploads per person per
+// day, without knowing who anyone is.
+
+export const DEVICE_KEY_HEADER = 'X-Device-Key'
+/** A device key: 32 random bytes as base64url (43 characters). */
+export const deviceKeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/, '32 random bytes, base64url')
+
+/** What one device may do per UTC day. */
+export const DAILY_QUOTAS = {
+  recipes: 10,
+  images: 40,
+  reviews: 50,
+} as const
+export type QuotaKind = keyof typeof DAILY_QUOTAS
 
 /** What a sample photo shows, so people can see how the look holds up on a given subject. */
 export const IMAGE_SUBJECTS = [
@@ -29,6 +49,7 @@ export const LIMITS = {
   tagMax: 24,
   imagesPerRecipe: 6,
   captionMax: 140,
+  reviewMax: 1000,
   /** Upload size the presigned PUT allows. The stored copy is re-encoded and much smaller. */
   uploadBytesMax: 15 * 1024 * 1024,
   /** Longest edge of the stored image, in pixels. */
@@ -95,8 +116,42 @@ export interface SharedRecipe {
   camera: string | null
   recipe: z.infer<typeof recipeSchema>
   images: SharedImage[]
+  stats: RecipeStats
   createdAt: string
   updatedAt: string
+}
+
+export interface RecipeStats {
+  /** Mean rating, 1–5, or null before the first review. */
+  ratingAverage: number | null
+  ratingCount: number
+  /** Devices that added the recipe to their library from a share. */
+  libraryCount: number
+}
+
+export const RECIPE_SORTS = ['new', 'popular', 'top'] as const
+export type RecipeSort = (typeof RECIPE_SORTS)[number]
+
+export const reviewRequestSchema = z.strictObject({
+  rating: z.number().int().min(1).max(5),
+  body: z.string().trim().max(LIMITS.reviewMax).optional(),
+  /** A display name of the reviewer's choosing. Leave it out to review anonymously. */
+  author: z.string().trim().min(1).max(LIMITS.authorMax).optional(),
+})
+export type ReviewRequest = z.infer<typeof reviewRequestSchema>
+
+export interface SharedReview {
+  id: string
+  rating: number
+  body: string | null
+  author: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ReviewPage {
+  reviews: SharedReview[]
+  nextCursor: string | null
 }
 
 export interface PublishResponse {

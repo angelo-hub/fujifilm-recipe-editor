@@ -1,4 +1,4 @@
-import type { RecipePage, SharedRecipe } from '@fuji/share'
+import type { RecipePage, RecipeSort, ReviewPage, SharedRecipe } from '@fuji/share'
 
 // The API is reached server-side only. On Railway this is the private address
 // (http://api.railway.internal:3000); the browser never talks to it.
@@ -11,7 +11,12 @@ async function get<T>(path: string): Promise<T | null> {
   return (await res.json()) as T
 }
 
-export function listRecipes(params: { film?: string; tag?: string; cursor?: string }) {
+export function listRecipes(params: {
+  film?: string
+  tag?: string
+  sort?: RecipeSort
+  cursor?: string
+}) {
   const q = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) if (v) q.set(k, v)
   return get<RecipePage>(`/v1/recipes?${q}`)
@@ -19,11 +24,16 @@ export function listRecipes(params: { film?: string; tag?: string; cursor?: stri
 
 export const getRecipe = (id: string) => get<SharedRecipe>(`/v1/recipes/${encodeURIComponent(id)}`)
 
-export async function report(id: string, reason: string): Promise<boolean> {
+export function listReviews(id: string, cursor?: string) {
+  const q = cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
+  return get<ReviewPage>(`/v1/recipes/${encodeURIComponent(id)}/reviews${q}`)
+}
+
+export async function report(id: string, reason: string, reviewId?: string): Promise<boolean> {
   const res = await fetch(`${base()}/v1/recipes/${encodeURIComponent(id)}/report`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ reason }),
+    body: JSON.stringify({ reason, reviewId }),
   })
   return res.ok
 }

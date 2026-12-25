@@ -25,6 +25,29 @@ import Base from '../layouts/Base.astro'
         that key can edit or delete it. We store a one-way hash of the key, not the key itself.
       </li>
     </ul>
+    <h2>Ratings, reviews and "added to library"</h2>
+    <ul>
+      <li>
+        The app makes a random device key the first time you share, rate or add a recipe and keeps
+        it on your phone. It isn't derived from your phone's hardware, and deleting the app deletes
+        it.
+      </li>
+      <li>
+        The server never stores the key itself, only keyed hashes of it, and a different hash for
+        every recipe. That is enough to count one rating and one library add per person and to stop
+        you rating your own recipe, but no record links what one phone rated or added across
+        recipes.
+      </li>
+      <li>
+        A review shows its rating, its text and the name you typed, if any. When you add a shared
+        recipe to your library, the app tells the server, and the server adds one to that recipe's
+        count. It stores no time or other detail with it. You can turn this off in the app.
+      </li>
+      <li>
+        To stop spam, each phone can share 10 recipes, upload 40 photos and post 50 reviews a day.
+        Those counts are deleted after two days.
+      </li>
+    </ul>
     <h2>What we don't collect</h2>
     <ul>
       <li>No email addresses, names or accounts.</li>

@@ -12,6 +12,12 @@ public gallery is [`apps/web`](../web). The request and response shapes live in
 - **No accounts.** Publishing returns a `manageToken`. The phone keeps it, and
   the server stores only its SHA-256. The token is the only way to edit or
   delete. Lose it and the recipe can only be removed through a report.
+- **Anonymous device keys, never stored.** Writes carry `X-Device-Key`: 32
+  random bytes the app makes once and keeps. The server stores only HMACs of it
+  under `HASH_PEPPER`, with a different hash per recipe (reviews, library adds,
+  the publisher's own device) and per day (upload limits). That is enough to
+  count one rating and one library add per person and to cap uploads, while no
+  row links one device's activity across recipes.
 - **Photos lose their metadata.** Uploads are decoded and re-encoded to WebP
   (2048 px max) before they are published. EXIF, GPS, serial numbers and
   capture times are dropped, and a test checks this.
@@ -23,20 +29,34 @@ public gallery is [`apps/web`](../web). The request and response shapes live in
 
 ## API
 
-| Method & path                               | Auth                  | What                                                       |
-| ------------------------------------------- | --------------------- | ---------------------------------------------------------- |
-| `GET /v1/recipes?film=&tag=&cursor=&limit=` | none                  | newest first, paged                                        |
-| `POST /v1/recipes`                          | none                  | publish; returns `{ recipe, manageToken }`                 |
-| `GET /v1/recipes/:id`                       | none                  | one recipe with its images                                 |
-| `PATCH /v1/recipes/:id`                     | manage token          | edit title, tags, settings…                                |
-| `DELETE /v1/recipes/:id`                    | manage or admin token | delete with its images                                     |
-| `POST /v1/recipes/:id/images`               | manage token          | `{ contentType, size }` → presigned PUT + upload token     |
-| `POST /v1/recipes/:id/images/complete`      | manage token          | `{ token, caption?, subjects? }` → processes and publishes |
-| `DELETE /v1/recipes/:id/images/:imageId`    | manage or admin token | remove one image                                           |
-| `POST /v1/recipes/:id/report`               | none                  | `{ reason }`                                               |
-| `GET /v1/admin/reports`                     | admin token           | latest reports                                             |
+| Method & path                                     | Auth                  | What                                                                                                         |
+| ------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `GET /v1/recipes?film=&tag=&sort=&cursor=&limit=` | none                  | paged; `sort` is `new`, `popular` (most library adds) or `top` (Bayesian rating)                             |
+| `POST /v1/recipes`                                | device                | publish; returns `{ recipe, manageToken }`                                                                   |
+| `GET /v1/recipes/:id`                             | none                  | one recipe with its images                                                                                   |
+| `PATCH /v1/recipes/:id`                           | manage token          | edit title, tags, settings…                                                                                  |
+| `DELETE /v1/recipes/:id`                          | manage or admin token | delete with its images                                                                                       |
+| `POST /v1/recipes/:id/images`                     | manage token + device | `{ contentType, size }` → presigned PUT + upload token                                                       |
+| `POST /v1/recipes/:id/images/complete`            | manage token          | `{ token, caption?, subjects? }` → processes and publishes                                                   |
+| `DELETE /v1/recipes/:id/images/:imageId`          | manage or admin token | remove one image                                                                                             |
+| `GET /v1/recipes/:id/reviews?cursor=`             | none                  | newest first, paged                                                                                          |
+| `PUT /v1/recipes/:id/review`                      | device                | `{ rating: 1–5, body?, author? }`; one per device, sending again replaces it; the publishing device gets 403 |
+| `DELETE /v1/recipes/:id/review`                   | device                | remove your review                                                                                           |
+| `DELETE /v1/recipes/:id/reviews/:reviewId`        | admin token           | take down a review                                                                                           |
+| `PUT /v1/recipes/:id/library`                     | device                | count an add to a library (idempotent; the publisher doesn't count)                                          |
+| `DELETE /v1/recipes/:id/library`                  | device                | undo it                                                                                                      |
+| `POST /v1/recipes/:id/report`                     | none                  | `{ reason, reviewId? }`                                                                                      |
+| `GET /v1/admin/reports`                           | admin token           | latest reports                                                                                               |
 
-Tokens go in `Authorization: Bearer …`. A recipe takes up to 6 images. Uploads
+Tokens go in `Authorization: Bearer …`, the device key in `X-Device-Key`.
+Every recipe carries `stats: { ratingAverage, ratingCount, libraryCount }`.
+
+Limits per device per UTC day (`DAILY_QUOTAS` in packages/share): 10 recipes,
+40 image uploads (counted when the upload URL is issued) and 50 reviews. The
+salted per-connection limit (60 writes an hour) stays as a backstop against
+anyone who keeps generating new device keys.
+
+A recipe takes up to 6 images. Uploads
 are JPEG, PNG or WebP up to 15 MB. HEIC isn't accepted (sharp's prebuilt
 libvips can't decode it), so the app converts to JPEG before uploading.
 
@@ -73,6 +93,8 @@ One project with three services, all from this repo:
    `apps/api/Dockerfile` and runs migrations as the pre-deploy step. Variables:
    - `DATABASE_URL=${{Postgres.DATABASE_URL}}`
    - `UPLOAD_TOKEN_SECRET`: `openssl rand -base64 48`
+   - `HASH_PEPPER`: `openssl rand -base64 48`. Keep it stable: changing it
+     forgets who already rated or added what.
    - `ADMIN_TOKEN`: `openssl rand -base64 32` (for taking down reported recipes)
    - `CORS_ORIGINS`: the site's public URL
    - `S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com`, `S3_BUCKET`,

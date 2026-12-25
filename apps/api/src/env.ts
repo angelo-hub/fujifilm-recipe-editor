@@ -10,6 +10,11 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1),
   /** Signs image upload tokens. Any long random string; rotating it only voids uploads in flight. */
   UPLOAD_TOKEN_SECRET: z.string().min(32),
+  /**
+   * Keys the hashes of device keys (ids.ts deviceHash). Any long random string. Changing it
+   * forgets who already rated or added what, so people could do it once more.
+   */
+  HASH_PEPPER: z.string().min(32),
   /** Lets the operator take down reported recipes. Leave unset to turn moderation off. */
   ADMIN_TOKEN: optional,
   /** Comma-separated origins allowed to call the API from a browser (the site). */

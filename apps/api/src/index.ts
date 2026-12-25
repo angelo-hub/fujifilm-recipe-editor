@@ -14,6 +14,7 @@ const app = createApp({
   store,
   blobs,
   uploadSecret: env.UPLOAD_TOKEN_SECRET,
+  hashPepper: env.HASH_PEPPER,
   adminToken: env.ADMIN_TOKEN,
   corsOrigins: env.CORS_ORIGINS?.split(',')
     .map((o) => o.trim())

@@ -1,23 +1,57 @@
-import { and, arrayContains, asc, count, desc, eq, inArray, lt, or, sql } from 'drizzle-orm'
+import {
+  and,
+  arrayContains,
+  asc,
+  count,
+  desc,
+  eq,
+  inArray,
+  lt,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm'
+import type { PgColumn } from 'drizzle-orm/pg-core'
 import type {
   ImageSubject,
   PublishRequest,
+  QuotaKind,
+  RecipeSort,
+  ReviewRequest,
   SharedImage,
   SharedRecipe,
+  SharedReview,
   UpdateRequest,
 } from '@fuji/share'
 import type { Db } from './db/client.ts'
-import { images, recipes, reports } from './db/schema.ts'
+import { images, libraryAdds, quotaUsage, recipes, reports, reviews } from './db/schema.ts'
 import { hashToken, newId } from './ids.ts'
 
 type RecipeRow = typeof recipes.$inferSelect
 type ImageRow = typeof images.$inferSelect
+type ReviewRow = typeof reviews.$inferSelect
 
 export interface ListQuery {
   film?: string
   tag?: string
+  sort?: RecipeSort
   cursor?: string
   limit: number
+}
+
+/**
+ * Bayesian average × 1000: the mean pulled towards PRIOR_MEAN as if every
+ * recipe started with PRIOR_WEIGHT reviews of that rating. A recipe needs
+ * several good reviews to outrank one with many.
+ */
+const PRIOR_MEAN = 3
+const PRIOR_WEIGHT = 5
+
+/** Sort columns for each list order; the id breaks ties so the cursor is exact. */
+const SORTS: Record<RecipeSort, PgColumn> = {
+  new: recipes.createdAt,
+  popular: recipes.libraryCount,
+  top: recipes.ratingScore,
 }
 
 /** Database access for shared recipes. `publicUrl` turns an image key into its address. */
@@ -51,6 +85,12 @@ export class RecipeStore {
       camera: row.camera,
       recipe: row.recipe,
       images: rowImages.map((i) => this.toImage(i)),
+      stats: {
+        ratingAverage:
+          row.ratingCount > 0 ? Math.round((row.ratingSum / row.ratingCount) * 10) / 10 : null,
+        ratingCount: row.ratingCount,
+        libraryCount: row.libraryCount,
+      },
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     }
@@ -68,11 +108,18 @@ export class RecipeStore {
     return byRecipe
   }
 
-  async publish(req: PublishRequest, manageToken: string): Promise<SharedRecipe> {
+  /** `ownerHash` is a function of the new id, so it is made once the id is known. */
+  async publish(
+    req: PublishRequest,
+    manageToken: string,
+    ownerHash: (recipeId: string) => string,
+  ): Promise<SharedRecipe> {
+    const id = newId()
     const [row] = await this.db
       .insert(recipes)
       .values({
-        id: newId(),
+        id,
+        ownerDeviceHash: ownerHash(id),
         title: req.title ?? req.recipe.name,
         description: req.description ?? null,
         author: req.author ?? null,
@@ -103,32 +150,31 @@ export class RecipeStore {
     return row?.hash ?? null
   }
 
-  /** Newest first. The cursor is the last item's `createdAt|id`. */
+  /** One page in the given order (newest by default). The cursor is the last item's sort value and id. */
   async list(q: ListQuery): Promise<{ recipes: SharedRecipe[]; nextCursor: string | null }> {
-    const where = []
+    const sort = q.sort ?? 'new'
+    const column = SORTS[sort]
+    const where: SQL[] = []
     if (q.film) where.push(eq(recipes.film, q.film))
     if (q.tag) where.push(arrayContains(recipes.tags, [q.tag.toLowerCase()]))
-    const after = q.cursor ? decodeCursor(q.cursor) : null
+    const after = q.cursor ? decodeCursor(q.cursor, sort) : null
     if (after) {
       where.push(
-        or(
-          lt(recipes.createdAt, after.createdAt),
-          and(eq(recipes.createdAt, after.createdAt), lt(recipes.id, after.id)),
-        )!,
+        or(lt(column, after.value), and(eq(column, after.value), lt(recipes.id, after.id)))!,
       )
     }
     const rows = await this.db
       .select()
       .from(recipes)
       .where(and(...where))
-      .orderBy(desc(recipes.createdAt), desc(recipes.id))
+      .orderBy(desc(column), desc(recipes.id))
       .limit(q.limit + 1)
     const page = rows.slice(0, q.limit)
     const byRecipe = await this.imagesFor(page.map((r) => r.id))
     const last = page.at(-1)
     return {
       recipes: page.map((r) => this.toShared(r, byRecipe.get(r.id) ?? [])),
-      nextCursor: rows.length > q.limit && last ? encodeCursor(last) : null,
+      nextCursor: rows.length > q.limit && last ? encodeCursor(last, sort) : null,
     }
   }
 
@@ -189,8 +235,155 @@ export class RecipeStore {
     return row?.key ?? null
   }
 
-  async report(recipeId: string, reason: string): Promise<void> {
-    await this.db.insert(reports).values({ id: newId(12), recipeId, reason })
+  async report(recipeId: string, reason: string, reviewId?: string): Promise<void> {
+    await this.db
+      .insert(reports)
+      .values({ id: newId(12), recipeId, reviewId: reviewId ?? null, reason })
+  }
+
+  /** True when the hash is the publishing device's for this recipe. */
+  async isOwnerDevice(recipeId: string, hash: string): Promise<boolean> {
+    const [row] = await this.db
+      .select({ hash: recipes.ownerDeviceHash })
+      .from(recipes)
+      .where(eq(recipes.id, recipeId))
+    return row?.hash === hash
+  }
+
+  /**
+   * Counts one use of `kind` for a device today and says whether it was within
+   * `limit`. One statement, so concurrent requests can't both slip under it.
+   * Days before yesterday are deleted on the way.
+   */
+  async consumeQuota(
+    subjectHash: string,
+    day: string,
+    kind: QuotaKind,
+    limit: number,
+  ): Promise<boolean> {
+    await this.db.delete(quotaUsage).where(lt(quotaUsage.day, previousDay(day)))
+    const rows = await this.db
+      .insert(quotaUsage)
+      .values({ subjectHash, day, kind, count: 1 })
+      .onConflictDoUpdate({
+        target: [quotaUsage.subjectHash, quotaUsage.day, quotaUsage.kind],
+        set: { count: sql`${quotaUsage.count} + 1` },
+        setWhere: sql`${quotaUsage.count} < ${limit}`,
+      })
+      .returning({ count: quotaUsage.count })
+    return rows.length > 0
+  }
+
+  /** Recomputes a recipe's rating and library counters from their tables. */
+  private async refreshStats(recipeId: string): Promise<void> {
+    const ratingCount = sql<number>`(select count(*) from ${reviews} where ${reviews.recipeId} = ${recipeId})::int`
+    const ratingSum = sql<number>`(select coalesce(sum(${reviews.rating}), 0) from ${reviews} where ${reviews.recipeId} = ${recipeId})::int`
+    await this.db
+      .update(recipes)
+      .set({
+        ratingCount,
+        ratingSum,
+        ratingScore: sql`round(1000.0 * (${PRIOR_MEAN * PRIOR_WEIGHT} + ${ratingSum}) / (${PRIOR_WEIGHT} + ${ratingCount}))::int`,
+        libraryCount: sql`(select count(*) from ${libraryAdds} where ${libraryAdds.recipeId} = ${recipeId})::int`,
+      })
+      .where(eq(recipes.id, recipeId))
+  }
+
+  /** Adds or replaces this device's review of the recipe. */
+  async upsertReview(
+    recipeId: string,
+    reviewerHash: string,
+    req: ReviewRequest,
+  ): Promise<{ review: SharedReview; created: boolean }> {
+    const now = new Date()
+    const [row] = await this.db
+      .insert(reviews)
+      .values({
+        id: newId(12),
+        recipeId,
+        reviewerHash,
+        rating: req.rating,
+        body: req.body || null,
+        author: req.author ?? null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [reviews.recipeId, reviews.reviewerHash],
+        set: {
+          rating: req.rating,
+          body: req.body || null,
+          author: req.author ?? null,
+          updatedAt: now,
+        },
+      })
+      .returning()
+    await this.refreshStats(recipeId)
+    return { review: toReview(row!), created: row!.createdAt.getTime() === now.getTime() }
+  }
+
+  /** Deletes this device's review (or, with `reviewId`, any review, for the admin). */
+  async deleteReview(
+    recipeId: string,
+    by: { reviewerHash: string } | { reviewId: string },
+  ): Promise<boolean> {
+    const match =
+      'reviewId' in by ? eq(reviews.id, by.reviewId) : eq(reviews.reviewerHash, by.reviewerHash)
+    const rows = await this.db
+      .delete(reviews)
+      .where(and(eq(reviews.recipeId, recipeId), match))
+      .returning({ id: reviews.id })
+    if (rows.length) await this.refreshStats(recipeId)
+    return rows.length > 0
+  }
+
+  /** Newest first. The cursor is the last review's `createdAt|id`. */
+  async listReviews(recipeId: string, cursor: string | undefined, limit: number) {
+    const where: SQL[] = [eq(reviews.recipeId, recipeId)]
+    const after = cursor ? decodeCursor(cursor, 'new') : null
+    if (after) {
+      where.push(
+        or(
+          lt(reviews.createdAt, after.value as Date),
+          and(eq(reviews.createdAt, after.value as Date), lt(reviews.id, after.id)),
+        )!,
+      )
+    }
+    const rows = await this.db
+      .select()
+      .from(reviews)
+      .where(and(...where))
+      .orderBy(desc(reviews.createdAt), desc(reviews.id))
+      .limit(limit + 1)
+    const page = rows.slice(0, limit)
+    const last = page.at(-1)
+    return {
+      reviews: page.map(toReview),
+      nextCursor:
+        rows.length > limit && last
+          ? Buffer.from(`${last.createdAt.toISOString()}|${last.id}`).toString('base64url')
+          : null,
+    }
+  }
+
+  /** Counts a library add once per device. Returns whether it was new. */
+  async addToLibrary(recipeId: string, adderHash: string): Promise<boolean> {
+    const rows = await this.db
+      .insert(libraryAdds)
+      .values({ recipeId, adderHash })
+      .onConflictDoNothing()
+      .returning({ recipeId: libraryAdds.recipeId })
+    if (rows.length) await this.refreshStats(recipeId)
+    return rows.length > 0
+  }
+
+  async removeFromLibrary(recipeId: string, adderHash: string): Promise<boolean> {
+    const rows = await this.db
+      .delete(libraryAdds)
+      .where(and(eq(libraryAdds.recipeId, recipeId), eq(libraryAdds.adderHash, adderHash)))
+      .returning({ recipeId: libraryAdds.recipeId })
+    if (rows.length) await this.refreshStats(recipeId)
+    return rows.length > 0
   }
 
   async listReports(limit = 100) {
@@ -198,12 +391,40 @@ export class RecipeStore {
   }
 }
 
-function encodeCursor(row: RecipeRow): string {
-  return Buffer.from(`${row.createdAt.toISOString()}|${row.id}`).toString('base64url')
+function encodeCursor(row: RecipeRow, sort: RecipeSort): string {
+  const value =
+    sort === 'new'
+      ? row.createdAt.toISOString()
+      : String(sort === 'popular' ? row.libraryCount : row.ratingScore)
+  return Buffer.from(`${value}|${row.id}`).toString('base64url')
 }
 
-function decodeCursor(cursor: string): { createdAt: Date; id: string } | null {
-  const [at, id] = Buffer.from(cursor, 'base64url').toString().split('|')
-  const createdAt = new Date(at ?? '')
-  return id && !Number.isNaN(createdAt.getTime()) ? { createdAt, id } : null
+function decodeCursor(
+  cursor: string,
+  sort: RecipeSort,
+): { value: Date | number; id: string } | null {
+  const [raw, id] = Buffer.from(cursor, 'base64url').toString().split('|')
+  if (!id || raw === undefined) return null
+  if (sort === 'new') {
+    const at = new Date(raw)
+    return Number.isNaN(at.getTime()) ? null : { value: at, id }
+  }
+  const n = Number(raw)
+  return Number.isSafeInteger(n) ? { value: n, id } : null
+}
+
+function toReview(row: ReviewRow): SharedReview {
+  return {
+    id: row.id,
+    rating: row.rating,
+    body: row.body,
+    author: row.author,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  }
+}
+
+/** The UTC day before `day` (YYYY-MM-DD). */
+function previousDay(day: string): string {
+  return new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10)
 }

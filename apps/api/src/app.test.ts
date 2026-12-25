@@ -3,8 +3,10 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
 import sharp from 'sharp'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { randomBytes } from 'node:crypto'
 import type {
   ImageUploadResponse,
+  ReviewPage,
   PublishResponse,
   RecipePage,
   SharedImage,
@@ -53,8 +55,14 @@ const recipe = {
 
 let blobs: MemoryBlobs
 let app: ReturnType<typeof createApp>
+let day = '2026-12-25'
+
+const device = () => randomBytes(32).toString('base64url')
+/** The publishing phone; other phones get their own key. */
+const OWNER = device()
 
 beforeEach(async () => {
+  day = '2026-12-25'
   const client = new PGlite()
   const db = drizzle(client, { schema }) as unknown as Db
   await migrate(drizzle(client), {
@@ -65,13 +73,16 @@ beforeEach(async () => {
     store: new RecipeStore(db, (k) => blobs.publicUrl(k)),
     blobs,
     uploadSecret: 'x'.repeat(32),
+    hashPepper: 'p'.repeat(32),
+    quotas: { recipes: 10, images: 8, reviews: 3 },
+    today: () => day,
     adminToken: 'admin-secret',
     writeLimit: { windowMs: 60_000, max: 1000 },
   })
 })
 
-function call(method: string, path: string, body?: unknown, token?: string) {
-  const headers: Record<string, string> = {}
+function call(method: string, path: string, body?: unknown, token?: string, deviceKey = OWNER) {
+  const headers: Record<string, string> = { 'x-device-key': deviceKey }
   if (body !== undefined) headers['content-type'] = 'application/json'
   if (token) headers.authorization = `Bearer ${token}`
   return app.request(path, {
@@ -248,5 +259,171 @@ describe('images', () => {
     expect(blobs.objects.size).toBe(1)
     await call('DELETE', `/v1/recipes/${shared.id}`, undefined, manageToken)
     expect(blobs.objects.size).toBe(0)
+  })
+})
+
+const plan = (id: string, token: string) =>
+  call('POST', `/v1/recipes/${id}/images`, { contentType: 'image/jpeg', size: 10 }, token)
+
+describe('per-device limits', () => {
+  it('needs a device key to publish', async () => {
+    const res = await app.request('/v1/recipes', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ recipe }),
+    })
+    expect(res.status).toBe(400)
+  })
+
+  it('caps recipes per device per day, and resets the next day', async () => {
+    for (let i = 0; i < 10; i++) await publish()
+    expect((await call('POST', '/v1/recipes', { recipe })).status).toBe(429)
+    // Another phone is unaffected.
+    expect((await call('POST', '/v1/recipes', { recipe }, undefined, device())).status).toBe(201)
+    day = '2026-12-26'
+    expect((await call('POST', '/v1/recipes', { recipe })).status).toBe(201)
+  })
+
+  it('caps image uploads per device per day across recipes', async () => {
+    const a = await publish()
+    const b = await publish()
+    for (let i = 0; i < 5; i++) expect((await plan(a.recipe.id, a.manageToken)).status).toBe(201)
+    for (let i = 0; i < 3; i++) expect((await plan(b.recipe.id, b.manageToken)).status).toBe(201)
+    expect((await plan(b.recipe.id, b.manageToken)).status).toBe(429)
+  })
+})
+
+describe('reviews', () => {
+  it('keeps one review per device, replaces it, and averages ratings', async () => {
+    const { recipe: shared } = await publish()
+    const alice = device()
+    const bob = device()
+    const first = await call(
+      'PUT',
+      `/v1/recipes/${shared.id}/review`,
+      { rating: 2 },
+      undefined,
+      alice,
+    )
+    expect(first.status).toBe(201)
+    const again = await call(
+      'PUT',
+      `/v1/recipes/${shared.id}/review`,
+      { rating: 4, body: 'Lovely in shade', author: 'Al' },
+      undefined,
+      alice,
+    )
+    expect(again.status).toBe(200)
+    await call('PUT', `/v1/recipes/${shared.id}/review`, { rating: 5 }, undefined, bob)
+
+    const got = (await (await call('GET', `/v1/recipes/${shared.id}`)).json()) as SharedRecipe
+    expect(got.stats).toEqual({ ratingAverage: 4.5, ratingCount: 2, libraryCount: 0 })
+    const page = (await (
+      await call('GET', `/v1/recipes/${shared.id}/reviews`)
+    ).json()) as ReviewPage
+    expect(page.reviews).toHaveLength(2)
+    expect(page.reviews.find((r) => r.author === 'Al')).toMatchObject({
+      rating: 4,
+      body: 'Lovely in shade',
+    })
+    expect(JSON.stringify(page)).not.toContain(alice)
+
+    expect(
+      (await call('DELETE', `/v1/recipes/${shared.id}/review`, undefined, undefined, alice)).status,
+    ).toBe(204)
+    const after = (await (await call('GET', `/v1/recipes/${shared.id}`)).json()) as SharedRecipe
+    expect(after.stats).toMatchObject({ ratingAverage: 5, ratingCount: 1 })
+  })
+
+  it('stops the publisher rating their own recipe', async () => {
+    const { recipe: shared } = await publish()
+    const res = await call('PUT', `/v1/recipes/${shared.id}/review`, { rating: 5 })
+    expect(res.status).toBe(403)
+  })
+
+  it('validates the rating and caps reviews per day', async () => {
+    const { recipe: shared } = await publish()
+    const r = device()
+    expect(
+      (await call('PUT', `/v1/recipes/${shared.id}/review`, { rating: 6 }, undefined, r)).status,
+    ).toBe(400)
+    for (let i = 0; i < 3; i++) {
+      expect(
+        (await call('PUT', `/v1/recipes/${shared.id}/review`, { rating: 3 }, undefined, r)).status,
+      ).toBeLessThan(300)
+    }
+    expect(
+      (await call('PUT', `/v1/recipes/${shared.id}/review`, { rating: 3 }, undefined, r)).status,
+    ).toBe(429)
+  })
+
+  it('lets the admin remove a reported review', async () => {
+    const { recipe: shared } = await publish()
+    const res = await call(
+      'PUT',
+      `/v1/recipes/${shared.id}/review`,
+      { rating: 1, body: 'spam' },
+      undefined,
+      device(),
+    )
+    const { id } = (await res.json()) as { id: string }
+    expect(
+      (await call('POST', `/v1/recipes/${shared.id}/report`, { reason: 'spam', reviewId: id }))
+        .status,
+    ).toBe(202)
+    expect(
+      (await call('DELETE', `/v1/recipes/${shared.id}/reviews/${id}`, undefined, 'nope')).status,
+    ).toBe(404)
+    expect(
+      (await call('DELETE', `/v1/recipes/${shared.id}/reviews/${id}`, undefined, 'admin-secret'))
+        .status,
+    ).toBe(204)
+    const got = (await (await call('GET', `/v1/recipes/${shared.id}`)).json()) as SharedRecipe
+    expect(got.stats.ratingCount).toBe(0)
+  })
+})
+
+describe('library adds and sorting', () => {
+  it('counts each device once and ignores the publisher', async () => {
+    const { recipe: shared } = await publish()
+    const phone = device()
+    await call('PUT', `/v1/recipes/${shared.id}/library`, undefined, undefined, phone)
+    await call('PUT', `/v1/recipes/${shared.id}/library`, undefined, undefined, phone)
+    await call('PUT', `/v1/recipes/${shared.id}/library`, undefined, undefined, device())
+    await call('PUT', `/v1/recipes/${shared.id}/library`)
+    let got = (await (await call('GET', `/v1/recipes/${shared.id}`)).json()) as SharedRecipe
+    expect(got.stats.libraryCount).toBe(2)
+    await call('DELETE', `/v1/recipes/${shared.id}/library`, undefined, undefined, phone)
+    got = (await (await call('GET', `/v1/recipes/${shared.id}`)).json()) as SharedRecipe
+    expect(got.stats.libraryCount).toBe(1)
+  })
+
+  it('sorts by popularity and by a rating that needs more than one review', async () => {
+    const a = (await publish({ title: 'a' })).recipe.id
+    const b = (await publish({ title: 'b' })).recipe.id
+    const c = (await publish({ title: 'c' })).recipe.id
+    for (let i = 0; i < 3; i++)
+      await call('PUT', `/v1/recipes/${b}/library`, undefined, undefined, device())
+    await call('PUT', `/v1/recipes/${c}/library`, undefined, undefined, device())
+    // a: one 5-star review. c: four 4-star reviews, which should rank higher.
+    await call('PUT', `/v1/recipes/${a}/review`, { rating: 5 }, undefined, device())
+    for (let i = 0; i < 4; i++)
+      await call('PUT', `/v1/recipes/${c}/review`, { rating: 4 }, undefined, device())
+
+    const titles = async (q: string) =>
+      ((await (await call('GET', `/v1/recipes?${q}`)).json()) as RecipePage).recipes.map(
+        (r) => r.title,
+      )
+    expect(await titles('sort=popular')).toEqual(['b', 'c', 'a'])
+    expect((await titles('sort=top'))[0]).toBe('c')
+
+    // Paging through a sorted list returns every recipe once.
+    const first = (await (
+      await call('GET', '/v1/recipes?sort=popular&limit=2')
+    ).json()) as RecipePage
+    const second = (await (
+      await call('GET', `/v1/recipes?sort=popular&limit=2&cursor=${first.nextCursor}`)
+    ).json()) as RecipePage
+    expect([...first.recipes, ...second.recipes].map((r) => r.title)).toEqual(['b', 'c', 'a'])
   })
 })

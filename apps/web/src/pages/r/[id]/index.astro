@@ -1,11 +1,16 @@
 ---
 import { appImportLink, describe, summary } from '@fuji/share'
 import Base from '../../../layouts/Base.astro'
-import { getRecipe } from '../../../lib/api'
+import { getRecipe, listReviews } from '../../../lib/api'
+import { libraryLabel, ratingLabel } from '../../../lib/stats'
 
 const recipe = await getRecipe(Astro.params.id ?? '')
 if (!recipe) return new Response('Not found', { status: 404 })
 const reported = Astro.url.searchParams.has('reported')
+const reviewCursor = Astro.url.searchParams.get('reviews') ?? undefined
+const reviews = (await listReviews(recipe.id, reviewCursor)) ?? { reviews: [], nextCursor: null }
+const stats = [ratingLabel(recipe.stats), libraryLabel(recipe.stats)].filter(Boolean).join(' · ')
+const stars = (n: number) => '★'.repeat(n) + '☆'.repeat(5 - n)
 Astro.response.headers.set('Cache-Control', 'public, max-age=30')
 ---
 
@@ -22,6 +27,7 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=30')
         {recipe.author && <> · by {recipe.author}</>}
         {recipe.camera && <> · {recipe.camera}</>}
       </p>
+      {stats && <p class="stats">{stats}</p>}
       {recipe.tags.length > 0 && (
         <p class="tags">
           {recipe.tags.map((t) => (
@@ -99,10 +105,81 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=30')
         )}
       </aside>
     </div>
+
+    <section class="reviews" id="reviews">
+      <h2>Reviews</h2>
+      {reviews.reviews.length === 0 ? (
+        <p class="muted">No reviews yet. Rate it from the app once you've shot with it.</p>
+      ) : (
+        <ul>
+          {reviews.reviews.map((r) => (
+            <li>
+              <p class="review-head">
+                <span class="stars" aria-label={`${r.rating} out of 5`}>
+                  {stars(r.rating)}
+                </span>
+                <span class="muted">
+                  {r.author ?? 'Anonymous'} ·{' '}
+                  {new Date(r.createdAt).toLocaleDateString('en', { dateStyle: 'medium' })}
+                </span>
+              </p>
+              {r.body && <p class="description">{r.body}</p>}
+              <details class="report">
+                <summary class="muted small">Report</summary>
+                <form method="post" action={`/r/${recipe.id}/report`}>
+                  <input type="hidden" name="reviewId" value={r.id} />
+                  <textarea
+                    name="reason"
+                    required
+                    maxlength="500"
+                    rows="2"
+                    placeholder="What's wrong with this review?"
+                  ></textarea>
+                  <button type="submit">Send report</button>
+                </form>
+              </details>
+            </li>
+          ))}
+        </ul>
+      )}
+      {reviews.nextCursor && (
+        <p>
+          <a href={`/r/${recipe.id}?reviews=${encodeURIComponent(reviews.nextCursor)}#reviews`}>
+            Older reviews →
+          </a>
+        </p>
+      )}
+    </section>
   </article>
 </Base>
 
 <style>
+  .stats {
+    font-weight: 600;
+  }
+  .reviews {
+    margin-top: 40px;
+    max-width: 68ch;
+  }
+  .reviews ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+  }
+  .reviews li {
+    border-top: 1px solid var(--line);
+    padding: 12px 0;
+  }
+  .review-head {
+    display: flex;
+    gap: 12px;
+    align-items: baseline;
+    margin: 0 0 4px;
+  }
+  .stars {
+    color: var(--accent);
+    letter-spacing: 0.05em;
+  }
   header h1 {
     margin: 24px 0 4px;
   }

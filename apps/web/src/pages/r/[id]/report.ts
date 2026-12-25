@@ -9,6 +9,7 @@ export const POST: APIRoute = async ({ params, request, redirect }) => {
   const reason = String(form.get('reason') ?? '')
     .trim()
     .slice(0, 500)
-  if (reason) await report(id, reason)
+  const reviewId = String(form.get('reviewId') ?? '') || undefined
+  if (reason) await report(id, reason, reviewId)
   return redirect(`/r/${encodeURIComponent(id)}?reported`, 303)
 }

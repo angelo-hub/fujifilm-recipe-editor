@@ -56,3 +56,13 @@ export function verifyUpload(token: string, secret: string, now = Date.now()): U
     return null
   }
 }
+
+/**
+ * A device key hashed for one scope (a recipe, or a day of upload counting),
+ * keyed with the server's pepper. Without the pepper a database copy can't be
+ * checked against a guessed key, and different scopes give unrelated hashes, so
+ * rows can't be joined up into one device's history.
+ */
+export function deviceHash(pepper: string, scope: string, deviceKey: string): string {
+  return createHmac('sha256', pepper).update(scope).update('\0').update(deviceKey).digest('hex')
+}

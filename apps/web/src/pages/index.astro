@@ -1,5 +1,5 @@
 ---
-import { FILMS } from '@fuji/share'
+import { FILMS, RECIPE_SORTS, type RecipeSort } from '@fuji/share'
 import RecipeCard from '../components/RecipeCard.astro'
 import Base from '../layouts/Base.astro'
 import { listRecipes } from '../lib/api'
@@ -7,12 +7,31 @@ import { listRecipes } from '../lib/api'
 const film = Astro.url.searchParams.get('film') ?? undefined
 const tag = Astro.url.searchParams.get('tag') ?? undefined
 const cursor = Astro.url.searchParams.get('cursor') ?? undefined
-const page = await listRecipes({ film, tag, cursor })
+const sortParam = Astro.url.searchParams.get('sort')
+const sort: RecipeSort = RECIPE_SORTS.includes(sortParam as RecipeSort)
+  ? (sortParam as RecipeSort)
+  : 'new'
+const page = await listRecipes({ film, tag, sort, cursor })
+
+const SORT_LABELS: Record<RecipeSort, string> = {
+  new: 'Newest',
+  popular: 'Most added',
+  top: 'Top rated',
+}
+/** The current filters with one sort, for the sort links. */
+function sortHref(s: RecipeSort): string {
+  const q = new URLSearchParams()
+  if (film) q.set('film', film)
+  if (tag) q.set('tag', tag)
+  if (s !== 'new') q.set('sort', s)
+  return `/?${q}`
+}
 const recipes = page?.recipes ?? []
 
 const next = new URLSearchParams()
 if (film) next.set('film', film)
 if (tag) next.set('tag', tag)
+if (sort !== 'new') next.set('sort', sort)
 if (page?.nextCursor) next.set('cursor', page.nextCursor)
 Astro.response.headers.set('Cache-Control', 'public, max-age=30')
 ---
@@ -36,6 +55,7 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=30')
       ))}
     </select>
     {tag && <input type="hidden" name="tag" value={tag} />}
+    {sort !== 'new' && <input type="hidden" name="sort" value={sort} />}
     <button type="submit">Filter</button>
     {tag && (
       <a class="chip" href={film ? `/?film=${encodeURIComponent(film)}` : '/'}>
@@ -43,6 +63,14 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=30')
       </a>
     )}
   </form>
+
+  <nav class="sorts" aria-label="Sort">
+    {RECIPE_SORTS.map((s) => (
+      <a href={sortHref(s)} aria-current={s === sort ? 'page' : undefined}>
+        {SORT_LABELS[s]}
+      </a>
+    ))}
+  </nav>
 
   {recipes.length === 0 ? (
     <p class="muted">No recipes here yet.</p>
@@ -56,12 +84,28 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=30')
 
   {page?.nextCursor && (
     <p class="more">
-      <a href={`/?${next}`}>Older recipes →</a>
+      <a href={`/?${next}`}>More recipes →</a>
     </p>
   )}
 </Base>
 
 <style>
+  .sorts {
+    display: flex;
+    gap: 16px;
+    margin: -8px 0 20px;
+    font-size: 0.95rem;
+  }
+  .sorts a {
+    color: var(--muted);
+    text-decoration: none;
+  }
+  .sorts a[aria-current='page'] {
+    color: var(--fg);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 6px;
+  }
   .intro {
     padding: 24px 0 8px;
   }
