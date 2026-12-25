@@ -1,0 +1,17 @@
+# Git hooks: `pnpm hooks` installs them once per clone.
+
+commit-msg:
+  commands:
+    commitlint:
+      run: pnpm exec commitlint --edit {1}
+
+pre-commit:
+  parallel: true
+  commands:
+    oxlint:
+      glob: '*.{js,mjs,cjs,ts,tsx}'
+      run: pnpm exec oxlint {staged_files}
+    oxfmt:
+      glob: '*.{js,mjs,cjs,ts,tsx,json}'
+      run: pnpm exec oxfmt --no-error-on-unmatched-pattern {staged_files}
+      stage_fixed: true

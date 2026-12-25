@@ -9,3 +9,8 @@ dist/
 docs/_site/
 docs/.jekyll-cache/
 docs/firmware/
+node_modules/
+.turbo/
+.astro/
+.env
+.env.local

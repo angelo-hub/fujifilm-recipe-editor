@@ -6,5 +6,37 @@ on:
     branches: [main]
 
 jobs:
-  build:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      firmware: ${{ steps.filter.outputs.firmware }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            firmware:
+              - 'firmware/**'
+              - '.github/workflows/build.yml'
+
+  firmware:
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true' || github.event_name == 'push'
     uses: ./.github/workflows/build.yml
+
+  # The TypeScript workspace (apps/*, packages/*) through Turborepo. The firmware
+  # package is left out: it needs PlatformIO and has its own job above.
+  js:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .tool-versions
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm turbo run typecheck test build --filter='!@fuji/firmware'

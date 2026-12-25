@@ -1,0 +1,11 @@
+{
+  "name": "@fuji/firmware",
+  "private": true,
+  "description": "ESP32-S3 firmware (ESP-IDF via PlatformIO). Needs `pip install platformio`; CI builds it in .github/workflows/build.yml.",
+  "license": "MIT",
+  "scripts": {
+    "build": "pio run && scripts/package-firmware.sh",
+    "upload": "pio run -t upload -t monitor",
+    "monitor": "pio device monitor"
+  }
+}

@@ -1,4 +1,4 @@
-# Builds the firmware with PlatformIO and packages it (scripts/package-firmware.sh).
+# Builds the firmware (firmware/) with PlatformIO and packages it (firmware/scripts/package-firmware.sh).
 # Called by CI on every push and by the release workflow.
 name: Build firmware
 
@@ -13,6 +13,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firmware
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,12 +24,12 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.platformio
-          key: pio-${{ hashFiles('platformio.ini') }}
+          key: pio-${{ hashFiles('firmware/platformio.ini') }}
       - run: pip install platformio==6.2.0
       - run: pio run
       - run: scripts/package-firmware.sh ${{ inputs.version }}
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
-          path: dist/
+          path: firmware/dist/
           if-no-files-found: error

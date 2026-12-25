@@ -23,8 +23,8 @@ the top and re-run:
 ```sh
 B=/Applications/Blender.app/Contents/MacOS/Blender
 for v in soldered adapter; do
-  $B -b --python enclosure/generate.py -- $v                         # stl/<v>/ + enclosure_<v>.blend
-  $B -b enclosure/enclosure_$v.blend --python enclosure/render.py    # preview_<v>_*.png
+  $B -b --python hardware/enclosure/generate.py -- $v                         # stl/<v>/ + enclosure_<v>.blend
+  $B -b hardware/enclosure/enclosure_$v.blend --python hardware/enclosure/render.py # preview_<v>_*.png
 done
 ```
 
