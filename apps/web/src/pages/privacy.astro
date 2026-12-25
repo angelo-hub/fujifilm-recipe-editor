@@ -1,0 +1,54 @@
+---
+import Base from '../layouts/Base.astro'
+---
+
+<Base title="Privacy · Fuji Recipes">
+  <article class="prose">
+    <h1>Privacy</h1>
+    <p>
+      The Fuji Recipes app and the remote work entirely on your phone and the device. Your recipe
+      library stays on them. Nothing reaches this site unless you choose to share a recipe.
+    </p>
+    <h2>When you share a recipe</h2>
+    <ul>
+      <li>
+        We store the recipe's settings and the title, description, tags, camera and display name you
+        enter. All of them are optional apart from the settings.
+      </li>
+      <li>
+        Sample photos are re-encoded before they are published. Every piece of metadata in the file,
+        including EXIF, GPS location, camera serial number and capture time, is removed, and the
+        photo is resized to at most 2048 pixels on its longest side.
+      </li>
+      <li>
+        There are no accounts. Your phone keeps a private key for each recipe you share, and only
+        that key can edit or delete it. We store a one-way hash of the key, not the key itself.
+      </li>
+    </ul>
+    <h2>What we don't collect</h2>
+    <ul>
+      <li>No email addresses, names or accounts.</li>
+      <li>No cookies, analytics, advertising or third-party scripts on this site.</li>
+      <li>
+        We don't store IP addresses. To slow down spam, the server counts recent uploads per
+        connection in memory, under a salted hash that is thrown away when the server restarts.
+      </li>
+    </ul>
+    <h2>Deleting</h2>
+    <p>
+      Delete a shared recipe from the app and it is removed from the database, and its photos from
+      storage, right away. To report someone else's recipe, use the link on its page.
+    </p>
+    <h2>Where it runs</h2>
+    <p>The site and database are hosted on Railway. Photos are stored on Cloudflare R2.</p>
+  </article>
+</Base>
+
+<style>
+  .prose {
+    max-width: 68ch;
+  }
+  .prose h1 {
+    margin-top: 24px;
+  }
+</style>

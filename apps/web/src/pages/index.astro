@@ -1,0 +1,91 @@
+---
+import { FILMS } from '@fuji/share'
+import RecipeCard from '../components/RecipeCard.astro'
+import Base from '../layouts/Base.astro'
+import { listRecipes } from '../lib/api'
+
+const film = Astro.url.searchParams.get('film') ?? undefined
+const tag = Astro.url.searchParams.get('tag') ?? undefined
+const cursor = Astro.url.searchParams.get('cursor') ?? undefined
+const page = await listRecipes({ film, tag, cursor })
+const recipes = page?.recipes ?? []
+
+const next = new URLSearchParams()
+if (film) next.set('film', film)
+if (tag) next.set('tag', tag)
+if (page?.nextCursor) next.set('cursor', page.nextCursor)
+Astro.response.headers.set('Cache-Control', 'public, max-age=30')
+---
+
+<Base title="Fuji Recipes">
+  <section class="intro">
+    <h1>Film-simulation recipes</h1>
+    <p class="muted">
+      Shared from the Fuji Recipes app by the people who made them. Open one on your phone to add it
+      to your library, then send it to the remote.
+    </p>
+  </section>
+
+  <form class="filters" method="get">
+    <select name="film" aria-label="Film simulation">
+      <option value="">All films</option>
+      {FILMS.map((f) => (
+        <option value={f} selected={f === film}>
+          {f}
+        </option>
+      ))}
+    </select>
+    {tag && <input type="hidden" name="tag" value={tag} />}
+    <button type="submit">Filter</button>
+    {tag && (
+      <a class="chip" href={film ? `/?film=${encodeURIComponent(film)}` : '/'}>
+        #{tag} ✕
+      </a>
+    )}
+  </form>
+
+  {recipes.length === 0 ? (
+    <p class="muted">No recipes here yet.</p>
+  ) : (
+    <div class="grid">
+      {recipes.map((r) => (
+        <RecipeCard recipe={r} />
+      ))}
+    </div>
+  )}
+
+  {page?.nextCursor && (
+    <p class="more">
+      <a href={`/?${next}`}>Older recipes →</a>
+    </p>
+  )}
+</Base>
+
+<style>
+  .intro {
+    padding: 24px 0 8px;
+  }
+  .intro h1 {
+    margin: 0 0 4px;
+    font-size: 1.8rem;
+  }
+  .intro p {
+    margin: 0;
+    max-width: 60ch;
+  }
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin: 16px 0 24px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 16px;
+  }
+  .more {
+    margin-top: 24px;
+  }
+</style>
