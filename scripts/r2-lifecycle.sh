@@ -34,7 +34,19 @@ rule=$(jq -n --arg id "$RULE_ID" '{
   AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
 }')
 
-current=$(s3api get-bucket-lifecycle-configuration --bucket "$R2_BUCKET" 2>/dev/null || echo '{"Rules":[]}')
+# Only a bucket with no lifecycle configuration yet starts from an empty list. Any other read
+# failure (permissions, network) stops here, so rules we couldn't read are never overwritten.
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+if ! current=$(s3api get-bucket-lifecycle-configuration --bucket "$R2_BUCKET" 2>"$err"); then
+  if grep -q NoSuchLifecycleConfiguration "$err"; then
+    current='{"Rules":[]}'
+  else
+    cat "$err" >&2
+    echo "error: could not read the lifecycle configuration of $R2_BUCKET; nothing was changed" >&2
+    exit 1
+  fi
+fi
 config=$(jq --argjson rule "$rule" --arg id "$RULE_ID" \
   '{ Rules: ([.Rules[]? | select(.ID != $id)] + [$rule]) }' <<<"$current")
 
