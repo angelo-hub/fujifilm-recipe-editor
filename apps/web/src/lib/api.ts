@@ -12,7 +12,8 @@ async function get<T>(path: string): Promise<T | null> {
 }
 
 export function listRecipes(params: {
-  film?: string
+  system?: string
+  base?: string
   tag?: string
   sort?: RecipeSort
   cursor?: string
@@ -29,11 +30,29 @@ export function listReviews(id: string, cursor?: string) {
   return get<ReviewPage>(`/v1/recipes/${encodeURIComponent(id)}/reviews${q}`)
 }
 
-export async function report(id: string, reason: string, reviewId?: string): Promise<boolean> {
+export type ReportResult = 'sent' | 'limited' | 'failed'
+
+/**
+ * Passes a visitor's report to the API. With API_PROXY_SECRET set (the API's
+ * PROXY_SECRET), the visitor's address goes along so the API's rate limit counts
+ * each visitor, not this server as a whole.
+ */
+export async function report(
+  id: string,
+  reason: string,
+  opts: { reviewId?: string; visitor?: string } = {},
+): Promise<ReportResult> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  const secret = process.env.API_PROXY_SECRET
+  if (secret && opts.visitor) {
+    headers['x-proxy-secret'] = secret
+    headers['x-client-address'] = opts.visitor
+  }
   const res = await fetch(`${base()}/v1/recipes/${encodeURIComponent(id)}/report`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ reason, reviewId }),
+    headers,
+    body: JSON.stringify({ reason, reviewId: opts.reviewId }),
   })
-  return res.ok
+  if (res.ok) return 'sent'
+  return res.status === 429 ? 'limited' : 'failed'
 }

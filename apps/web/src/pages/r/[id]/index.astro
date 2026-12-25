@@ -1,12 +1,20 @@
 ---
-import { appImportLink, describe, summary } from '@fuji/share'
+import { appImportLink, describeSettings, summarizeSettings, SYSTEM_LABELS } from '@fuji/share'
 import Base from '../../../layouts/Base.astro'
 import { getRecipe, listReviews } from '../../../lib/api'
 import { libraryLabel, ratingLabel } from '../../../lib/stats'
 
 const recipe = await getRecipe(Astro.params.id ?? '')
 if (!recipe) return new Response('Not found', { status: 404 })
-const reported = Astro.url.searchParams.has('reported')
+const REPORT_MESSAGES: Record<string, string> = {
+  sent: 'Thanks, the report was sent.',
+  limited: 'Too many reports from your connection just now. Please try again later.',
+  failed: "The report couldn't be sent. Please try again.",
+  empty: 'Please say what is wrong before sending.',
+}
+const reportStatus = Astro.url.searchParams.get('report')
+const reportMessage = reportStatus ? REPORT_MESSAGES[reportStatus] : undefined
+const reported = reportStatus === 'sent'
 const reviewCursor = Astro.url.searchParams.get('reviews') ?? undefined
 const reviews = (await listReviews(recipe.id, reviewCursor)) ?? { reviews: [], nextCursor: null }
 const stats = [ratingLabel(recipe.stats), libraryLabel(recipe.stats)].filter(Boolean).join(' · ')
@@ -16,14 +24,14 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=30')
 
 <Base
   title={`${recipe.title} · Fuji Recipes`}
-  description={summary(recipe.recipe)}
+  description={summarizeSettings(recipe.settings)}
   image={recipe.images[0]?.url}
 >
   <article>
     <header>
       <h1>{recipe.title}</h1>
       <p class="muted">
-        {summary(recipe.recipe)}
+        {summarizeSettings(recipe.settings)}
         {recipe.author && <> · by {recipe.author}</>}
         {recipe.camera && <> · {recipe.camera}</>}
       </p>
@@ -67,7 +75,7 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=30')
       <section>
         <h2>Settings</h2>
         <dl class="settings">
-          {describe(recipe.recipe).map((l) => (
+          {describeSettings(recipe.settings).map((l) => (
             <div>
               <dt>{l.label}</dt>
               <dd>{l.value}</dd>
@@ -76,20 +84,33 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=30')
         </dl>
       </section>
       <aside>
-        <a class="open" href={appImportLink(recipe.recipe)}>
-          Open in the app
-        </a>
-        <p class="muted small">
-          On a phone with Fuji Recipes installed. You can also type the settings in on the camera.
-        </p>
+        {recipe.settings.system === 'fujifilm' ? (
+          <>
+            <a class="open" href={appImportLink(recipe.settings.recipe)}>
+              Open in the app
+            </a>
+            <p class="muted small">
+              On a phone with Fuji Recipes installed. You can also type the settings in on the
+              camera.
+            </p>
+          </>
+        ) : (
+          <p class="muted small manual">
+            A {SYSTEM_LABELS[recipe.settings.system]} look. Set these in the camera's menu: the
+            remote only writes Fujifilm recipes for now.
+          </p>
+        )}
         {recipe.description && <p class="description">{recipe.description}</p>}
         <p class="muted small">
           Shared {new Date(recipe.createdAt).toLocaleDateString('en', { dateStyle: 'medium' })}
         </p>
-        {reported ? (
-          <p class="muted small">Thanks, the report was sent.</p>
-        ) : (
-          <details class="report">
+        {reportMessage && (
+          <p class="muted small" id="report" role="status">
+            {reportMessage}
+          </p>
+        )}
+        {!reported && (
+          <details class="report" open={reportStatus !== null}>
             <summary class="muted small">Report this recipe</summary>
             <form method="post" action={`/r/${recipe.id}/report`}>
               <textarea
@@ -258,6 +279,9 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=30')
     border-radius: 8px;
     font-weight: 600;
     text-decoration: none;
+    margin-top: 52px;
+  }
+  .manual {
     margin-top: 52px;
   }
   .small {

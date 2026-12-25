@@ -1,35 +1,51 @@
 ---
-import { FILMS, RECIPE_SORTS, type RecipeSort } from '@fuji/share'
+import {
+  CAMERA_SYSTEMS,
+  FILMS,
+  RECIPE_SORTS,
+  SYSTEM_LABELS,
+  type CameraSystem,
+  type RecipeSort,
+} from '@fuji/share'
 import RecipeCard from '../components/RecipeCard.astro'
 import Base from '../layouts/Base.astro'
 import { listRecipes } from '../lib/api'
 
-const film = Astro.url.searchParams.get('film') ?? undefined
+const systemParam = Astro.url.searchParams.get('system')
+const system = CAMERA_SYSTEMS.includes(systemParam as CameraSystem)
+  ? (systemParam as CameraSystem)
+  : undefined
+// Film simulations only filter Fujifilm recipes.
+const film = system === 'fujifilm' ? (Astro.url.searchParams.get('base') ?? undefined) : undefined
 const tag = Astro.url.searchParams.get('tag') ?? undefined
 const cursor = Astro.url.searchParams.get('cursor') ?? undefined
 const sortParam = Astro.url.searchParams.get('sort')
 const sort: RecipeSort = RECIPE_SORTS.includes(sortParam as RecipeSort)
   ? (sortParam as RecipeSort)
   : 'new'
-const page = await listRecipes({ film, tag, sort, cursor })
+const page = await listRecipes({ system, base: film, tag, sort, cursor })
 
 const SORT_LABELS: Record<RecipeSort, string> = {
   new: 'Newest',
   popular: 'Most added',
   top: 'Top rated',
 }
-/** The current filters with one sort, for the sort links. */
-function sortHref(s: RecipeSort): string {
+/** The gallery URL for the current filters, with some of them changed. */
+function href(change: { sort?: RecipeSort; tag?: string | null }): string {
   const q = new URLSearchParams()
-  if (film) q.set('film', film)
-  if (tag) q.set('tag', tag)
-  if (s !== 'new') q.set('sort', s)
+  const nextSort = change.sort ?? sort
+  const nextTag = change.tag === undefined ? tag : change.tag
+  if (system) q.set('system', system)
+  if (film) q.set('base', film)
+  if (nextTag) q.set('tag', nextTag)
+  if (nextSort !== 'new') q.set('sort', nextSort)
   return `/?${q}`
 }
 const recipes = page?.recipes ?? []
 
 const next = new URLSearchParams()
-if (film) next.set('film', film)
+if (system) next.set('system', system)
+if (film) next.set('base', film)
 if (tag) next.set('tag', tag)
 if (sort !== 'new') next.set('sort', sort)
 if (page?.nextCursor) next.set('cursor', page.nextCursor)
@@ -46,19 +62,29 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=30')
   </section>
 
   <form class="filters" method="get">
-    <select name="film" aria-label="Film simulation">
-      <option value="">All films</option>
-      {FILMS.map((f) => (
-        <option value={f} selected={f === film}>
-          {f}
+    <select name="system" aria-label="Camera">
+      <option value="">All cameras</option>
+      {CAMERA_SYSTEMS.map((s) => (
+        <option value={s} selected={s === system}>
+          {SYSTEM_LABELS[s]}
         </option>
       ))}
     </select>
+    {system === 'fujifilm' && (
+      <select name="base" aria-label="Film simulation">
+        <option value="">All films</option>
+        {FILMS.map((f) => (
+          <option value={f} selected={f === film}>
+            {f}
+          </option>
+        ))}
+      </select>
+    )}
     {tag && <input type="hidden" name="tag" value={tag} />}
     {sort !== 'new' && <input type="hidden" name="sort" value={sort} />}
     <button type="submit">Filter</button>
     {tag && (
-      <a class="chip" href={film ? `/?film=${encodeURIComponent(film)}` : '/'}>
+      <a class="chip" href={href({ tag: null })}>
         #{tag} ✕
       </a>
     )}
@@ -66,7 +92,7 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=30')
 
   <nav class="sorts" aria-label="Sort">
     {RECIPE_SORTS.map((s) => (
-      <a href={sortHref(s)} aria-current={s === sort ? 'page' : undefined}>
+      <a href={href({ sort: s })} aria-current={s === sort ? 'page' : undefined}>
         {SORT_LABELS[s]}
       </a>
     ))}

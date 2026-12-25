@@ -45,12 +45,16 @@ import Base from '../layouts/Base.astro'
       </li>
       <li>
         To stop spam, each phone can share 10 recipes, upload 40 photos and post 50 reviews a day.
-        Those counts are deleted after two days.
+        Each count covers one day and is deleted the day after next, by a cleanup that runs every
+        few minutes.
       </li>
     </ul>
     <h2>What we don't collect</h2>
     <ul>
-      <li>No email addresses, names or accounts.</li>
+      <li>
+        No email address or account is needed. A display name is only stored if you type one, and it
+        is shown publicly with your recipe or review.
+      </li>
       <li>No cookies, analytics, advertising or third-party scripts on this site.</li>
       <li>
         We don't store IP addresses. To slow down spam, the server counts recent uploads per

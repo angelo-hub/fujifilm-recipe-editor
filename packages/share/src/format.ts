@@ -1,4 +1,5 @@
 import type { Recipe } from './recipe.ts'
+import { BASE_LABELS, SYSTEM_LABELS, type SharedSettings } from './systems.ts'
 
 // Settings as people read them, for the site. Mirrors format.ts and share.ts in
 // the app's packages/recipes. Once the app moves into this repo, use those
@@ -147,4 +148,15 @@ export function appImportLink(r: Recipe): string {
   lines.push(`High ISO NR: ${formatSigned(r.nr ?? 0)}`)
   lines.push(`Clarity: ${formatSigned(r.clarity ?? 0)}`)
   return `fujirecipes://import?text=${encodeURIComponent(lines.join('\n'))}`
+}
+
+/** Rows for any shared recipe: the Fujifilm settings, or the look's base and adjustments. */
+export function describeSettings(s: SharedSettings): SettingLine[] {
+  if (s.system === 'fujifilm') return describe(s.recipe)
+  return [{ label: BASE_LABELS[s.system], value: s.look.base }, ...s.look.settings]
+}
+
+/** One short line for cards: the Fujifilm summary, or "Nikon · Flexible Color". */
+export function summarizeSettings(s: SharedSettings): string {
+  return s.system === 'fujifilm' ? summary(s.recipe) : `${SYSTEM_LABELS[s.system]} · ${s.look.base}`
 }

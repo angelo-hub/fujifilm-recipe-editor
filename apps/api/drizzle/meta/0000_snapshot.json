@@ -1,5 +1,5 @@
 {
-  "id": "fa038559-b87c-4b27-87ce-e14862010c3b",
+  "id": "38b8811d-ef2e-476c-9f1f-ae12b20cea91",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -156,6 +156,31 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.pending_deletions": {
+      "name": "pending_deletions",
+      "schema": "",
+      "columns": {
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "not_before": {
+          "name": "not_before",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.quota_usage": {
       "name": "quota_usage",
       "schema": "",
@@ -243,14 +268,20 @@
           "primaryKey": false,
           "notNull": false
         },
-        "film": {
-          "name": "film",
+        "system": {
+          "name": "system",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "recipe": {
-          "name": "recipe",
+        "base": {
+          "name": "base",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "settings": {
+          "name": "settings",
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true
@@ -286,7 +317,7 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
-          "default": 0
+          "default": 3000
         },
         "library_count": {
           "name": "library_count",
@@ -332,11 +363,17 @@
           "method": "btree",
           "with": {}
         },
-        "recipes_film_idx": {
-          "name": "recipes_film_idx",
+        "recipes_system_base_idx": {
+          "name": "recipes_system_base_idx",
           "columns": [
             {
-              "expression": "film",
+              "expression": "system",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "base",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

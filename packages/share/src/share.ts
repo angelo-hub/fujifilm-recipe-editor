@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { recipeSchema } from './recipe.ts'
+import { sharedSettingsSchema, type SharedSettings } from './systems.ts'
 
 // Sharing is opt-in and anonymous. Nothing leaves the phone until its owner
 // publishes a recipe. Publishing returns a manage token that only the phone
@@ -67,21 +67,28 @@ const tag = z
   .max(LIMITS.tagMax)
   .regex(/^[a-z0-9][a-z0-9 -]*$/, 'letters, digits, spaces and dashes')
 
-export const publishRequestSchema = z.strictObject({
-  recipe: recipeSchema,
-  /** Display title. Defaults to the recipe name, which the camera cuts to 14 characters. */
+const publishFields = {
+  settings: sharedSettingsSchema,
+  /** Display title. Fujifilm recipes default to the recipe name (the camera keeps 14 characters). */
   title: z.string().trim().min(1).max(LIMITS.titleMax).optional(),
   description: z.string().trim().max(LIMITS.descriptionMax).optional(),
   /** A display name of the author's choosing. Leave it out to publish anonymously. */
   author: z.string().trim().min(1).max(LIMITS.authorMax).optional(),
   tags: z.array(tag).max(LIMITS.tagsMax).optional(),
-  /** Camera the recipe was made for, e.g. "X-M5". */
+  /** Camera the recipe was made for, e.g. "X-M5" or "Z f". */
   camera: z.string().trim().min(1).max(24).optional(),
-})
+}
+
+export const publishRequestSchema = z
+  .strictObject(publishFields)
+  .refine((r) => r.settings.system === 'fujifilm' || r.title !== undefined, {
+    path: ['title'],
+    message: 'a title is required for recipes other than Fujifilm',
+  })
 export type PublishRequest = z.infer<typeof publishRequestSchema>
 
-/** Update: the same fields, all optional. */
-export const updateRequestSchema = publishRequestSchema.partial()
+/** Update: the same fields, all optional. Sending `settings` replaces them whole. */
+export const updateRequestSchema = z.strictObject(publishFields).partial()
 export type UpdateRequest = z.infer<typeof updateRequestSchema>
 
 export const imageUploadRequestSchema = z.strictObject({
@@ -114,7 +121,7 @@ export interface SharedRecipe {
   author: string | null
   tags: string[]
   camera: string | null
-  recipe: z.infer<typeof recipeSchema>
+  settings: SharedSettings
   images: SharedImage[]
   stats: RecipeStats
   createdAt: string

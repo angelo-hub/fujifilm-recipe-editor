@@ -6,7 +6,7 @@ import { z } from 'zod'
 import {
   DAILY_QUOTAS,
   DEVICE_KEY_HEADER,
-  FILMS,
+  CAMERA_SYSTEMS,
   LIMITS,
   RECIPE_SORTS,
   deviceKeySchema,
@@ -28,6 +28,7 @@ import {
   signUpload,
   verifyUpload,
 } from './ids.ts'
+import { deleteNow, FINALIZE_GRACE_MS } from './cleanup.ts'
 import { processImage } from './images.ts'
 import { rateLimit } from './rateLimit.ts'
 import { STAGING_PREFIX, UPLOAD_URL_TTL_SECONDS, type BlobStore } from './storage.ts'
@@ -41,6 +42,8 @@ export interface AppDeps {
   /** Keys device-key hashes (ids.ts deviceHash). */
   hashPepper: string
   adminToken?: string
+  /** Shared with apps/web so it can pass visitors' addresses for rate limiting (rateLimit.ts). */
+  proxySecret?: string
   corsOrigins?: string[]
   /** Write limit per client per window; tests raise it. */
   writeLimit?: { windowMs: number; max: number }
@@ -51,7 +54,9 @@ export interface AppDeps {
 }
 
 const listQuerySchema = z.object({
-  film: z.enum(FILMS).optional(),
+  system: z.enum(CAMERA_SYSTEMS).optional(),
+  /** A film simulation or base preset, e.g. `system=fujifilm&base=Classic Chrome`. */
+  base: z.string().trim().max(40).optional(),
   tag: z.string().trim().max(LIMITS.tagMax).optional(),
   sort: z.enum(RECIPE_SORTS).default('new'),
   cursor: z.string().max(200).optional(),
@@ -100,7 +105,10 @@ function invalid(c: Context, error: z.ZodError) {
 export function createApp(deps: AppDeps) {
   const { store, blobs } = deps
   const app = new Hono()
-  const writes = rateLimit(deps.writeLimit ?? { windowMs: 60 * 60 * 1000, max: 60 })
+  const writes = rateLimit({
+    ...(deps.writeLimit ?? { windowMs: 60 * 60 * 1000, max: 60 }),
+    proxySecret: deps.proxySecret,
+  })
 
   app.use(secureHeaders())
   app.use(
@@ -185,7 +193,7 @@ export function createApp(deps: AppDeps) {
     const id = c.req.param('id')
     if (!(await authorize(c, id))) return c.json({ error: 'not found' }, 404)
     const keys = await store.delete(id)
-    if (blobs && keys.length) await blobs.delete(keys)
+    await deleteNow(store, blobs, keys)
     return c.body(null, 204)
   })
 
@@ -194,7 +202,11 @@ export function createApp(deps: AppDeps) {
     const req = await readJson(c, reportSchema)
     if (!req.success) return invalid(c, req.error)
     if (!(await store.tokenHash(id))) return c.json({ error: 'not found' }, 404)
-    await store.report(id, req.data.reason, req.data.reviewId)
+    const { reviewId } = req.data
+    if (reviewId && !(await store.reviewBelongs(id, reviewId))) {
+      return c.json({ error: 'no such review on this recipe' }, 404)
+    }
+    await store.report(id, req.data.reason, reviewId)
     return c.body(null, 202)
   })
 
@@ -221,8 +233,9 @@ export function createApp(deps: AppDeps) {
       return c.json({ error: "you can't review your own recipe" }, 403)
     }
     if (!(await consume(key, 'reviews'))) return overQuota(c, 'reviews')
-    const { review, created } = await store.upsertReview(id, hash, req.data)
-    return c.json(review, created ? 201 : 200)
+    const saved = await store.upsertReview(id, hash, req.data)
+    if (!saved) return c.json({ error: 'not found' }, 404)
+    return c.json(saved.review, saved.created ? 201 : 200)
   })
 
   app.delete('/v1/recipes/:id/review', async (c) => {
@@ -311,19 +324,34 @@ export function createApp(deps: AppDeps) {
       await blobs.delete([claims.key])
       return c.json({ error: 'the upload is not an image this server can read' }, 422)
     }
+    // Order matters for recovery. The public key is queued for deletion before
+    // it is written, and the queue entry is cleared in the same transaction as
+    // the image row. If anything fails in between, the janitor removes the
+    // orphan after FINALIZE_GRACE_MS. The staged upload is kept until the row is
+    // committed, so the phone can retry with the same token.
     const imageId = newId(12)
     const key = `images/${id}/${imageId}.webp`
+    await store.reserveKey(key, FINALIZE_GRACE_MS)
     await blobs.put(key, processed.data, 'image/webp')
-    await blobs.delete([claims.key])
-    const image = await store.addImage({
-      id: imageId,
-      recipeId: id,
-      key,
-      width: processed.width,
-      height: processed.height,
-      caption: req.data.caption || null,
-      subjects: [...new Set(req.data.subjects ?? [])],
-    })
+    const image = await store.addImage(
+      {
+        id: imageId,
+        recipeId: id,
+        key,
+        width: processed.width,
+        height: processed.height,
+        caption: req.data.caption || null,
+        subjects: [...new Set(req.data.subjects ?? [])],
+      },
+      LIMITS.imagesPerRecipe,
+    )
+    if (!image) {
+      await deleteNow(store, blobs, [key])
+      await blobs.delete([claims.key]).catch(() => {})
+      return c.json({ error: `a recipe has at most ${LIMITS.imagesPerRecipe} images` }, 409)
+    }
+    // Staged uploads also expire through the tmp/ lifecycle rule, so a failure here is harmless.
+    await blobs.delete([claims.key]).catch(() => {})
     return c.json(image, 201)
   })
 
@@ -332,7 +360,7 @@ export function createApp(deps: AppDeps) {
     if (!(await authorize(c, id))) return c.json({ error: 'not found' }, 404)
     const key = await store.deleteImage(id, c.req.param('imageId'))
     if (!key) return c.json({ error: 'not found' }, 404)
-    if (blobs) await blobs.delete([key])
+    await deleteNow(store, blobs, [key])
     return c.body(null, 204)
   })
 

@@ -10,7 +10,7 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core'
-import type { Recipe } from '@fuji/share'
+import type { SharedSettings } from '@fuji/share'
 
 // Only what the author chose to publish is stored. There is no user table:
 // a recipe is owned by whoever holds its manage token, whose SHA-256 is kept
@@ -27,23 +27,29 @@ export const recipes = pgTable(
     author: text('author'),
     tags: text('tags').array().notNull().default([]),
     camera: text('camera'),
-    film: text('film').notNull(),
-    recipe: jsonb('recipe').$type<Recipe>().notNull(),
+    /** packages/share CAMERA_SYSTEMS. */
+    system: text('system').notNull(),
+    /** The film simulation, or the look's base preset (for filtering). */
+    base: text('base').notNull(),
+    settings: jsonb('settings').$type<SharedSettings>().notNull(),
     manageTokenHash: text('manage_token_hash').notNull(),
     /** The publishing device, hashed for this recipe only: its reviews and adds don't count. */
     ownerDeviceHash: text('owner_device_hash'),
     // Kept in step with reviews and library_adds (store.ts refreshStats), so lists sort on them.
     ratingCount: integer('rating_count').notNull().default(0),
     ratingSum: integer('rating_sum').notNull().default(0),
-    /** Bayesian average × 1000 (store.ts), so a single 5-star review doesn't top the list. */
-    ratingScore: integer('rating_score').notNull().default(0),
+    /**
+     * Bayesian average × 1000 (store.ts), so a single 5-star review doesn't top the list. The
+     * default is the score with no reviews (PRIOR_MEAN × 1000), so new recipes rank like reviewed-out ones.
+     */
+    ratingScore: integer('rating_score').notNull().default(3000),
     libraryCount: integer('library_count').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     index('recipes_created_idx').on(t.createdAt, t.id),
-    index('recipes_film_idx').on(t.film),
+    index('recipes_system_base_idx').on(t.system, t.base),
     index('recipes_popular_idx').on(t.libraryCount, t.id),
     index('recipes_top_idx').on(t.ratingScore, t.id),
   ],
@@ -112,6 +118,17 @@ export const quotaUsage = pgTable(
   },
   (t) => [primaryKey({ columns: [t.subjectHash, t.day, t.kind] })],
 )
+
+/**
+ * Bucket objects to delete: images of deleted recipes, and public copies
+ * written ahead of their database row (store.ts reserveKey), which become
+ * permanent when the row commits and are removed otherwise. The janitor
+ * (cleanup.ts) deletes due keys and retries failures.
+ */
+export const pendingDeletions = pgTable('pending_deletions', {
+  key: text('key').primaryKey(),
+  notBefore: timestamp('not_before', { withTimezone: true }).notNull(),
+})
 
 /** Reports from the site's "report" link. Nothing about the reporter is kept. */
 export const reports = pgTable('reports', {

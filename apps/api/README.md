@@ -24,29 +24,39 @@ public gallery is [`apps/web`](../web). The request and response shapes live in
 - **No IPs, cookies or analytics.** The write rate limit keys on a salted hash
   that lives in memory and is gone on restart. Logs record method, path and
   status only.
-- **Deleting is real.** Deleting a recipe removes its rows and its R2 objects
-  right away.
+- **Deleting is real.** Deleting a recipe removes its rows at once and its R2
+  objects right away, or on the next janitor sweep (every 10 minutes) if R2
+  refuses. Pending bucket deletions are queued in the same transaction as the
+  row deletion, so a failure can't leave public photos behind.
 
 ## API
 
-| Method & path                                     | Auth                  | What                                                                                                         |
-| ------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `GET /v1/recipes?film=&tag=&sort=&cursor=&limit=` | none                  | paged; `sort` is `new`, `popular` (most library adds) or `top` (Bayesian rating)                             |
-| `POST /v1/recipes`                                | device                | publish; returns `{ recipe, manageToken }`                                                                   |
-| `GET /v1/recipes/:id`                             | none                  | one recipe with its images                                                                                   |
-| `PATCH /v1/recipes/:id`                           | manage token          | edit title, tags, settings…                                                                                  |
-| `DELETE /v1/recipes/:id`                          | manage or admin token | delete with its images                                                                                       |
-| `POST /v1/recipes/:id/images`                     | manage token + device | `{ contentType, size }` → presigned PUT + upload token                                                       |
-| `POST /v1/recipes/:id/images/complete`            | manage token          | `{ token, caption?, subjects? }` → processes and publishes                                                   |
-| `DELETE /v1/recipes/:id/images/:imageId`          | manage or admin token | remove one image                                                                                             |
-| `GET /v1/recipes/:id/reviews?cursor=`             | none                  | newest first, paged                                                                                          |
-| `PUT /v1/recipes/:id/review`                      | device                | `{ rating: 1–5, body?, author? }`; one per device, sending again replaces it; the publishing device gets 403 |
-| `DELETE /v1/recipes/:id/review`                   | device                | remove your review                                                                                           |
-| `DELETE /v1/recipes/:id/reviews/:reviewId`        | admin token           | take down a review                                                                                           |
-| `PUT /v1/recipes/:id/library`                     | device                | count an add to a library (idempotent; the publisher doesn't count)                                          |
-| `DELETE /v1/recipes/:id/library`                  | device                | undo it                                                                                                      |
-| `POST /v1/recipes/:id/report`                     | none                  | `{ reason, reviewId? }`                                                                                      |
-| `GET /v1/admin/reports`                           | admin token           | latest reports                                                                                               |
+| Method & path                                             | Auth                  | What                                                                                                         |
+| --------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `GET /v1/recipes?system=&base=&tag=&sort=&cursor=&limit=` | none                  | paged; `sort` is `new`, `popular` (most library adds) or `top` (Bayesian rating)                             |
+| `POST /v1/recipes`                                        | device                | `{ settings, title?, description?, author?, tags?, camera? }`; returns `{ recipe, manageToken }`             |
+| `GET /v1/recipes/:id`                                     | none                  | one recipe with its images                                                                                   |
+| `PATCH /v1/recipes/:id`                                   | manage token          | edit title, tags, settings…                                                                                  |
+| `DELETE /v1/recipes/:id`                                  | manage or admin token | delete with its images                                                                                       |
+| `POST /v1/recipes/:id/images`                             | manage token + device | `{ contentType, size }` → presigned PUT + upload token                                                       |
+| `POST /v1/recipes/:id/images/complete`                    | manage token          | `{ token, caption?, subjects? }` → processes and publishes                                                   |
+| `DELETE /v1/recipes/:id/images/:imageId`                  | manage or admin token | remove one image                                                                                             |
+| `GET /v1/recipes/:id/reviews?cursor=`                     | none                  | newest first, paged                                                                                          |
+| `PUT /v1/recipes/:id/review`                              | device                | `{ rating: 1–5, body?, author? }`; one per device, sending again replaces it; the publishing device gets 403 |
+| `DELETE /v1/recipes/:id/review`                           | device                | remove your review                                                                                           |
+| `DELETE /v1/recipes/:id/reviews/:reviewId`                | admin token           | take down a review                                                                                           |
+| `PUT /v1/recipes/:id/library`                             | device                | count an add to a library (idempotent; the publisher doesn't count)                                          |
+| `DELETE /v1/recipes/:id/library`                          | device                | undo it                                                                                                      |
+| `POST /v1/recipes/:id/report`                             | none                  | `{ reason, reviewId? }`                                                                                      |
+| `GET /v1/admin/reports`                                   | admin token           | latest reports                                                                                               |
+
+`settings` says which camera system the recipe is for:
+
+- `{ system: 'fujifilm', recipe }`: the strict Fujifilm model the remote writes
+  to the camera (`packages/share/src/recipe.ts`).
+- `{ system: 'nikon' | 'sony' | 'ricoh' | 'om-system' | 'panasonic' | 'canon' | 'other', look: { base, settings: [{ label, value }] } }`:
+  a display-only look to dial in by hand, which needs a `title`. A system
+  gets a strict schema of its own once the remote can write to it.
 
 Tokens go in `Authorization: Bearer …`, the device key in `X-Device-Key`.
 Every recipe carries `stats: { ratingAverage, ratingCount, libraryCount }`.
@@ -97,12 +107,15 @@ One project with three services, all from this repo:
      forgets who already rated or added what.
    - `ADMIN_TOKEN`: `openssl rand -base64 32` (for taking down reported recipes)
    - `CORS_ORIGINS`: the site's public URL
+   - `PROXY_SECRET`: `openssl rand -base64 48`, also set as `API_PROXY_SECRET` on web, so
+     reports sent through the site are rate-limited per visitor rather than per site
    - `S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com`, `S3_BUCKET`,
      `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` (an R2 token with Object Read &
      Write on that bucket only), and `S3_PUBLIC_URL` (the bucket's custom domain)
    - Give it a public domain so the phone app can reach it.
 3. **web:** config file `/apps/web/railway.json`, with
-   `API_URL=http://${{api.RAILWAY_PRIVATE_DOMAIN}}:${{api.PORT}}`. Set `PORT`
+   `API_URL=http://${{api.RAILWAY_PRIVATE_DOMAIN}}:${{api.PORT}}` and
+   `API_PROXY_SECRET=${{api.PROXY_SECRET}}`. Set `PORT`
    on the api service so that reference resolves. Give it a public domain.
 
 `watchPatterns` in each `railway.json` limits redeploys to the files that

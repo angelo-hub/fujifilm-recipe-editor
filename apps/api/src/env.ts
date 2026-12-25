@@ -17,6 +17,12 @@ const schema = z.object({
   HASH_PEPPER: z.string().min(32),
   /** Lets the operator take down reported recipes. Leave unset to turn moderation off. */
   ADMIN_TOKEN: optional,
+  /** Shared with the web service (API_PROXY_SECRET there): lets it pass visitors' addresses. */
+  PROXY_SECRET: z
+    .string()
+    .min(32)
+    .optional()
+    .or(z.literal('').transform(() => undefined)),
   /** Comma-separated origins allowed to call the API from a browser (the site). */
   CORS_ORIGINS: optional,
   // Cloudflare R2 (any S3-compatible store works; RustFS locally). Leave S3_BUCKET unset to run

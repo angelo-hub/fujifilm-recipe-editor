@@ -7,11 +7,13 @@ import {
   eq,
   inArray,
   lt,
+  lte,
   or,
   sql,
   type SQL,
 } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
+import { baseOf } from '@fuji/share'
 import type {
   ImageSubject,
   PublishRequest,
@@ -24,7 +26,15 @@ import type {
   UpdateRequest,
 } from '@fuji/share'
 import type { Db } from './db/client.ts'
-import { images, libraryAdds, quotaUsage, recipes, reports, reviews } from './db/schema.ts'
+import {
+  images,
+  libraryAdds,
+  pendingDeletions,
+  quotaUsage,
+  recipes,
+  reports,
+  reviews,
+} from './db/schema.ts'
 import { hashToken, newId } from './ids.ts'
 
 type RecipeRow = typeof recipes.$inferSelect
@@ -32,7 +42,8 @@ type ImageRow = typeof images.$inferSelect
 type ReviewRow = typeof reviews.$inferSelect
 
 export interface ListQuery {
-  film?: string
+  system?: string
+  base?: string
   tag?: string
   sort?: RecipeSort
   cursor?: string
@@ -83,7 +94,7 @@ export class RecipeStore {
       author: row.author,
       tags: row.tags,
       camera: row.camera,
-      recipe: row.recipe,
+      settings: row.settings,
       images: rowImages.map((i) => this.toImage(i)),
       stats: {
         ratingAverage:
@@ -120,13 +131,15 @@ export class RecipeStore {
       .values({
         id,
         ownerDeviceHash: ownerHash(id),
-        title: req.title ?? req.recipe.name,
+        // The schema requires a title unless the settings are a Fujifilm recipe.
+        title: req.title ?? (req.settings.system === 'fujifilm' ? req.settings.recipe.name : ''),
         description: req.description ?? null,
         author: req.author ?? null,
         tags: [...new Set(req.tags ?? [])],
         camera: req.camera ?? null,
-        film: req.recipe.film,
-        recipe: req.recipe,
+        system: req.settings.system,
+        base: baseOf(req.settings),
+        settings: req.settings,
         manageTokenHash: hashToken(manageToken),
         // Set here, not by now(), so it has the millisecond precision the page cursor carries.
         createdAt: new Date(),
@@ -155,7 +168,8 @@ export class RecipeStore {
     const sort = q.sort ?? 'new'
     const column = SORTS[sort]
     const where: SQL[] = []
-    if (q.film) where.push(eq(recipes.film, q.film))
+    if (q.system) where.push(eq(recipes.system, q.system))
+    if (q.base) where.push(eq(recipes.base, q.base))
     if (q.tag) where.push(arrayContains(recipes.tags, [q.tag.toLowerCase()]))
     const after = q.cursor ? decodeCursor(q.cursor, sort) : null
     if (after) {
@@ -180,9 +194,10 @@ export class RecipeStore {
 
   async update(id: string, req: UpdateRequest): Promise<SharedRecipe | null> {
     const set: Partial<typeof recipes.$inferInsert> = { updatedAt: new Date() }
-    if (req.recipe) {
-      set.recipe = req.recipe
-      set.film = req.recipe.film
+    if (req.settings) {
+      set.settings = req.settings
+      set.system = req.settings.system
+      set.base = baseOf(req.settings)
     }
     if (req.title !== undefined) set.title = req.title
     if (req.description !== undefined) set.description = req.description || null
@@ -193,14 +208,20 @@ export class RecipeStore {
     return this.get(id)
   }
 
-  /** Deletes the recipe (its images and reports go with it) and returns the image keys to remove. */
+  /**
+   * Deletes the recipe (its images, reviews and reports go with it) and returns
+   * the image keys to remove from the bucket. The keys are queued in
+   * pending_deletions in the same transaction, so a failed bucket delete is
+   * retried by the janitor (cleanup.ts) instead of leaving public objects behind.
+   */
   async delete(id: string): Promise<string[]> {
-    const keys = await this.db
-      .select({ key: images.key })
-      .from(images)
-      .where(eq(images.recipeId, id))
-    await this.db.delete(recipes).where(eq(recipes.id, id))
-    return keys.map((k) => k.key)
+    return this.db.transaction(async (tx) => {
+      const rows = await tx.select({ key: images.key }).from(images).where(eq(images.recipeId, id))
+      const keys = rows.map((r) => r.key)
+      await queueDeletions(tx, keys, new Date())
+      await tx.delete(recipes).where(eq(recipes.id, id))
+      return keys
+    })
   }
 
   async imageCount(recipeId: string): Promise<number> {
@@ -211,28 +232,87 @@ export class RecipeStore {
     return row?.n ?? 0
   }
 
-  async addImage(image: Omit<ImageRow, 'createdAt' | 'position'>): Promise<SharedImage> {
-    const [row] = await this.db
-      .insert(images)
-      .values({
-        ...image,
-        position: sql`(select coalesce(max(${images.position}), -1) + 1 from ${images} where ${images.recipeId} = ${image.recipeId})`,
-      })
-      .returning()
-    await this.db
-      .update(recipes)
-      .set({ updatedAt: new Date() })
-      .where(eq(recipes.id, image.recipeId))
-    return this.toImage(row!)
+  /**
+   * Records an image whose public copy is already in the bucket, unless the
+   * recipe is gone or already has `limit` images: then null, and the caller
+   * removes the object. The recipe row is locked, so concurrent completions
+   * can't both squeeze under the limit. The same transaction clears the key's
+   * pending deletion (reserveKey), which is what makes the object permanent.
+   */
+  async addImage(
+    image: Omit<ImageRow, 'createdAt' | 'position'>,
+    limit: number,
+  ): Promise<SharedImage | null> {
+    return this.db.transaction(async (tx) => {
+      if (!(await lockRecipe(tx, image.recipeId))) return null
+      const [held] = await tx
+        .select({ n: count() })
+        .from(images)
+        .where(eq(images.recipeId, image.recipeId))
+      if ((held?.n ?? 0) >= limit) return null
+      const [row] = await tx
+        .insert(images)
+        .values({
+          ...image,
+          position: sql`(select coalesce(max(${images.position}), -1) + 1 from ${images} where ${images.recipeId} = ${image.recipeId})`,
+        })
+        .returning()
+      await tx.delete(pendingDeletions).where(eq(pendingDeletions.key, image.key))
+      await tx.update(recipes).set({ updatedAt: new Date() }).where(eq(recipes.id, image.recipeId))
+      return this.toImage(row!)
+    })
   }
 
-  /** Removes one image and returns its key, or null if the recipe has no such image. */
+  /** Removes one image and returns its key (queued for deletion), or null if the recipe has no such image. */
   async deleteImage(recipeId: string, imageId: string): Promise<string | null> {
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .delete(images)
+        .where(and(eq(images.id, imageId), eq(images.recipeId, recipeId)))
+        .returning({ key: images.key })
+      if (row) await queueDeletions(tx, [row.key], new Date())
+      return row?.key ?? null
+    })
+  }
+
+  /**
+   * Queues `key` for deletion `graceMs` from now, before its public object is
+   * written. If the request dies before addImage commits, the janitor removes
+   * the orphan once the grace period is over.
+   */
+  async reserveKey(key: string, graceMs: number): Promise<void> {
+    await queueDeletions(this.db, [key], new Date(Date.now() + graceMs))
+  }
+
+  /** Keys whose deletion is due, oldest first. */
+  async dueDeletions(limit: number): Promise<string[]> {
+    const rows = await this.db
+      .select({ key: pendingDeletions.key })
+      .from(pendingDeletions)
+      .where(lte(pendingDeletions.notBefore, new Date()))
+      .orderBy(asc(pendingDeletions.notBefore))
+      .limit(limit)
+    return rows.map((r) => r.key)
+  }
+
+  /** Marks keys as removed from the bucket. */
+  async finishDeletions(keys: string[]): Promise<void> {
+    if (keys.length)
+      await this.db.delete(pendingDeletions).where(inArray(pendingDeletions.key, keys))
+  }
+
+  /** Deletes upload counts from before yesterday (`today` is YYYY-MM-DD, UTC). */
+  async deleteOldQuota(today: string): Promise<void> {
+    await this.db.delete(quotaUsage).where(lt(quotaUsage.day, previousDay(today)))
+  }
+
+  /** True when the review exists and belongs to the recipe. */
+  async reviewBelongs(recipeId: string, reviewId: string): Promise<boolean> {
     const [row] = await this.db
-      .delete(images)
-      .where(and(eq(images.id, imageId), eq(images.recipeId, recipeId)))
-      .returning({ key: images.key })
-    return row?.key ?? null
+      .select({ id: reviews.id })
+      .from(reviews)
+      .where(and(eq(reviews.id, reviewId), eq(reviews.recipeId, recipeId)))
+    return !!row
   }
 
   async report(recipeId: string, reason: string, reviewId?: string): Promise<void> {
@@ -253,7 +333,6 @@ export class RecipeStore {
   /**
    * Counts one use of `kind` for a device today and says whether it was within
    * `limit`. One statement, so concurrent requests can't both slip under it.
-   * Days before yesterday are deleted on the way.
    */
   async consumeQuota(
     subjectHash: string,
@@ -261,7 +340,6 @@ export class RecipeStore {
     kind: QuotaKind,
     limit: number,
   ): Promise<boolean> {
-    await this.db.delete(quotaUsage).where(lt(quotaUsage.day, previousDay(day)))
     const rows = await this.db
       .insert(quotaUsage)
       .values({ subjectHash, day, kind, count: 1 })
@@ -274,52 +352,64 @@ export class RecipeStore {
     return rows.length > 0
   }
 
-  /** Recomputes a recipe's rating and library counters from their tables. */
-  private async refreshStats(recipeId: string): Promise<void> {
-    const ratingCount = sql<number>`(select count(*) from ${reviews} where ${reviews.recipeId} = ${recipeId})::int`
-    const ratingSum = sql<number>`(select coalesce(sum(${reviews.rating}), 0) from ${reviews} where ${reviews.recipeId} = ${recipeId})::int`
-    await this.db
-      .update(recipes)
-      .set({
-        ratingCount,
-        ratingSum,
-        ratingScore: sql`round(1000.0 * (${PRIOR_MEAN * PRIOR_WEIGHT} + ${ratingSum}) / (${PRIOR_WEIGHT} + ${ratingCount}))::int`,
-        libraryCount: sql`(select count(*) from ${libraryAdds} where ${libraryAdds.recipeId} = ${recipeId})::int`,
-      })
-      .where(eq(recipes.id, recipeId))
+  /**
+   * Runs a change to a recipe's reviews or library adds and recomputes its
+   * counters in one transaction, with the recipe row locked first. Concurrent
+   * changes then take turns, so a slower refresh can't overwrite a newer one,
+   * and a failure rolls back the change and the counters together. Returns null
+   * when the recipe doesn't exist.
+   */
+  private async withStats<T>(recipeId: string, change: (tx: Db) => Promise<T>): Promise<T | null> {
+    return this.db.transaction(async (tx) => {
+      if (!(await lockRecipe(tx, recipeId))) return null
+      const result = await change(tx)
+      const ratingCount = sql<number>`(select count(*) from ${reviews} where ${reviews.recipeId} = ${recipeId})::int`
+      const ratingSum = sql<number>`(select coalesce(sum(${reviews.rating}), 0) from ${reviews} where ${reviews.recipeId} = ${recipeId})::int`
+      await tx
+        .update(recipes)
+        .set({
+          ratingCount,
+          ratingSum,
+          ratingScore: sql`round(1000.0 * (${PRIOR_MEAN * PRIOR_WEIGHT} + ${ratingSum}) / (${PRIOR_WEIGHT} + ${ratingCount}))::int`,
+          libraryCount: sql`(select count(*) from ${libraryAdds} where ${libraryAdds.recipeId} = ${recipeId})::int`,
+        })
+        .where(eq(recipes.id, recipeId))
+      return result
+    })
   }
 
-  /** Adds or replaces this device's review of the recipe. */
+  /** Adds or replaces this device's review of the recipe; null if the recipe is gone. */
   async upsertReview(
     recipeId: string,
     reviewerHash: string,
     req: ReviewRequest,
-  ): Promise<{ review: SharedReview; created: boolean }> {
+  ): Promise<{ review: SharedReview; created: boolean } | null> {
     const now = new Date()
-    const [row] = await this.db
-      .insert(reviews)
-      .values({
-        id: newId(12),
-        recipeId,
-        reviewerHash,
-        rating: req.rating,
-        body: req.body || null,
-        author: req.author ?? null,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: [reviews.recipeId, reviews.reviewerHash],
-        set: {
+    return this.withStats(recipeId, async (tx) => {
+      const [row] = await tx
+        .insert(reviews)
+        .values({
+          id: newId(12),
+          recipeId,
+          reviewerHash,
           rating: req.rating,
           body: req.body || null,
           author: req.author ?? null,
+          createdAt: now,
           updatedAt: now,
-        },
-      })
-      .returning()
-    await this.refreshStats(recipeId)
-    return { review: toReview(row!), created: row!.createdAt.getTime() === now.getTime() }
+        })
+        .onConflictDoUpdate({
+          target: [reviews.recipeId, reviews.reviewerHash],
+          set: {
+            rating: req.rating,
+            body: req.body || null,
+            author: req.author ?? null,
+            updatedAt: now,
+          },
+        })
+        .returning()
+      return { review: toReview(row!), created: row!.createdAt.getTime() === now.getTime() }
+    })
   }
 
   /** Deletes this device's review (or, with `reviewId`, any review, for the admin). */
@@ -329,12 +419,14 @@ export class RecipeStore {
   ): Promise<boolean> {
     const match =
       'reviewId' in by ? eq(reviews.id, by.reviewId) : eq(reviews.reviewerHash, by.reviewerHash)
-    const rows = await this.db
-      .delete(reviews)
-      .where(and(eq(reviews.recipeId, recipeId), match))
-      .returning({ id: reviews.id })
-    if (rows.length) await this.refreshStats(recipeId)
-    return rows.length > 0
+    const gone = await this.withStats(recipeId, async (tx) => {
+      const rows = await tx
+        .delete(reviews)
+        .where(and(eq(reviews.recipeId, recipeId), match))
+        .returning({ id: reviews.id })
+      return rows.length > 0
+    })
+    return gone === true
   }
 
   /** Newest first. The cursor is the last review's `createdAt|id`. */
@@ -366,24 +458,22 @@ export class RecipeStore {
     }
   }
 
-  /** Counts a library add once per device. Returns whether it was new. */
-  async addToLibrary(recipeId: string, adderHash: string): Promise<boolean> {
-    const rows = await this.db
-      .insert(libraryAdds)
-      .values({ recipeId, adderHash })
-      .onConflictDoNothing()
-      .returning({ recipeId: libraryAdds.recipeId })
-    if (rows.length) await this.refreshStats(recipeId)
-    return rows.length > 0
+  /**
+   * Counts a library add once per device. The counters are recomputed even
+   * when the add was already there, so a retry repairs them.
+   */
+  async addToLibrary(recipeId: string, adderHash: string): Promise<void> {
+    await this.withStats(recipeId, (tx) =>
+      tx.insert(libraryAdds).values({ recipeId, adderHash }).onConflictDoNothing(),
+    )
   }
 
-  async removeFromLibrary(recipeId: string, adderHash: string): Promise<boolean> {
-    const rows = await this.db
-      .delete(libraryAdds)
-      .where(and(eq(libraryAdds.recipeId, recipeId), eq(libraryAdds.adderHash, adderHash)))
-      .returning({ recipeId: libraryAdds.recipeId })
-    if (rows.length) await this.refreshStats(recipeId)
-    return rows.length > 0
+  async removeFromLibrary(recipeId: string, adderHash: string): Promise<void> {
+    await this.withStats(recipeId, (tx) =>
+      tx
+        .delete(libraryAdds)
+        .where(and(eq(libraryAdds.recipeId, recipeId), eq(libraryAdds.adderHash, adderHash))),
+    )
   }
 
   async listReports(limit = 100) {
@@ -427,4 +517,26 @@ function toReview(row: ReviewRow): SharedReview {
 /** The UTC day before `day` (YYYY-MM-DD). */
 function previousDay(day: string): string {
   return new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10)
+}
+
+/** Locks the recipe row for the rest of the transaction; false if it doesn't exist. */
+async function lockRecipe(tx: Db, id: string): Promise<boolean> {
+  const rows = await tx
+    .select({ id: recipes.id })
+    .from(recipes)
+    .where(eq(recipes.id, id))
+    .for('update')
+  return rows.length > 0
+}
+
+/** Queues bucket keys for deletion from `notBefore` on (an earlier time wins on conflict). */
+async function queueDeletions(db: Db, keys: string[], notBefore: Date): Promise<void> {
+  if (keys.length === 0) return
+  await db
+    .insert(pendingDeletions)
+    .values(keys.map((key) => ({ key, notBefore })))
+    .onConflictDoUpdate({
+      target: pendingDeletions.key,
+      set: { notBefore: sql`least(${pendingDeletions.notBefore}, excluded.not_before)` },
+    })
 }

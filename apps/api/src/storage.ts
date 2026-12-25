@@ -118,14 +118,26 @@ export class R2Store implements BlobStore {
     )
   }
 
+  /**
+   * Deletes the keys. DeleteObjects reports per-object failures in `Errors`
+   * without failing the request, so those are checked and thrown. A key that is
+   * already gone counts as deleted.
+   */
   async delete(keys: string[]): Promise<void> {
+    const failed: string[] = []
     for (let i = 0; i < keys.length; i += 1000) {
       const batch = keys.slice(i, i + 1000)
-      await this.client.send(
+      const res = await this.client.send(
         new DeleteObjectsCommand({
           Bucket: this.bucket,
           Delete: { Objects: batch.map((Key) => ({ Key })), Quiet: true },
         }),
+      )
+      for (const e of res.Errors ?? []) if (e.Code !== 'NoSuchKey' && e.Key) failed.push(e.Key)
+    }
+    if (failed.length) {
+      throw new Error(
+        `bucket refused to delete ${failed.length} object(s): ${failed.slice(0, 5).join(', ')}`,
       )
     }
   }

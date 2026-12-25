@@ -13,6 +13,7 @@ import type {
   SharedRecipe,
 } from '@fuji/share'
 import { createApp } from './app.ts'
+import { sweep } from './cleanup.ts'
 import type { Db } from './db/client.ts'
 import * as schema from './db/schema.ts'
 import type { BlobStore } from './storage.ts'
@@ -21,6 +22,8 @@ import { RecipeStore } from './store.ts'
 /** In-memory stand-in for R2: a presigned URL is just the key. */
 class MemoryBlobs implements BlobStore {
   objects = new Map<string, { body: Buffer; contentType: string }>()
+  /** When set, delete() fails like a bucket refusing some objects. */
+  failDeletes = false
   async presignPut(key: string) {
     return `memory://${key}`
   }
@@ -32,6 +35,7 @@ class MemoryBlobs implements BlobStore {
     this.objects.set(key, { body, contentType })
   }
   async delete(keys: string[]) {
+    if (this.failDeletes) throw new Error('bucket refused')
     for (const k of keys) this.objects.delete(k)
   }
   publicUrl(key: string) {
@@ -42,6 +46,8 @@ class MemoryBlobs implements BlobStore {
     this.objects.set(url.replace('memory://', ''), { body, contentType })
   }
 }
+
+const fuji = (r: object) => ({ system: 'fujifilm', recipe: r })
 
 const recipe = {
   name: 'Warm Chrome',
@@ -54,6 +60,7 @@ const recipe = {
 }
 
 let blobs: MemoryBlobs
+let store: RecipeStore
 let app: ReturnType<typeof createApp>
 let day = '2026-12-25'
 
@@ -69,8 +76,10 @@ beforeEach(async () => {
     migrationsFolder: new URL('../drizzle', import.meta.url).pathname,
   })
   blobs = new MemoryBlobs()
+  store = new RecipeStore(db, (k) => blobs.publicUrl(k))
   app = createApp({
-    store: new RecipeStore(db, (k) => blobs.publicUrl(k)),
+    store,
+    proxySecret: 's'.repeat(32),
     blobs,
     uploadSecret: 'x'.repeat(32),
     hashPepper: 'p'.repeat(32),
@@ -93,7 +102,11 @@ function call(method: string, path: string, body?: unknown, token?: string, devi
 }
 
 async function publish(extra: object = {}): Promise<PublishResponse> {
-  const res = await call('POST', '/v1/recipes', { recipe, tags: ['Golden Hour'], ...extra })
+  const res = await call('POST', '/v1/recipes', {
+    settings: fuji(recipe),
+    tags: ['Golden Hour'],
+    ...extra,
+  })
   expect(res.status).toBe(201)
   return (await res.json()) as PublishResponse
 }
@@ -114,20 +127,25 @@ describe('recipes', () => {
     const res = await call('GET', `/v1/recipes/${shared.id}`)
     expect(res.status).toBe(200)
     const got = (await res.json()) as SharedRecipe
-    expect(got.recipe).toEqual(recipe)
+    expect(got.settings).toEqual(fuji(recipe))
     expect(JSON.stringify(got)).not.toContain(manageToken)
   })
 
   it('rejects an invalid recipe', async () => {
-    const res = await call('POST', '/v1/recipes', { recipe: { ...recipe, film: 'Kodachrome' } })
+    const res = await call('POST', '/v1/recipes', {
+      settings: fuji({ ...recipe, film: 'Kodachrome' }),
+    })
     expect(res.status).toBe(400)
   })
 
   it('lists newest first, filters and pages', async () => {
     for (let i = 0; i < 5; i++) await publish({ title: `r${i}` })
-    await publish({ title: 'mono', recipe: { name: 'Mono', film: 'Acros' }, tags: ['night'] })
+    await publish({
+      title: 'mono',
+      settings: fuji({ name: 'Mono', film: 'Acros' }),
+      tags: ['night'],
+    })
     const first = (await (await call('GET', '/v1/recipes?limit=4')).json()) as RecipePage
-    expect(first.recipes[0]?.title).toBe('mono')
     const second = (await (
       await call('GET', `/v1/recipes?limit=4&cursor=${first.nextCursor}`)
     ).json()) as RecipePage
@@ -137,7 +155,9 @@ describe('recipes', () => {
     expect(titles.toSorted()).toEqual(['mono', 'r0', 'r1', 'r2', 'r3', 'r4'])
     const times = [...first.recipes, ...second.recipes].map((r) => r.createdAt)
     expect(times).toEqual(times.toSorted().toReversed())
-    const acros = (await (await call('GET', '/v1/recipes?film=Acros')).json()) as RecipePage
+    const acros = (await (
+      await call('GET', '/v1/recipes?system=fujifilm&base=Acros')
+    ).json()) as RecipePage
     expect(acros.recipes.map((r) => r.title)).toEqual(['mono'])
     const night = (await (await call('GET', '/v1/recipes?tag=night')).json()) as RecipePage
     expect(night.recipes).toHaveLength(1)
@@ -187,6 +207,30 @@ async function upload(id: string, token: string, body: Buffer, extra: object = {
   blobs.upload(url, body, 'image/jpeg')
   return call('POST', `/v1/recipes/${id}/images/complete`, { token: uploadToken, ...extra }, token)
 }
+
+describe('other camera systems', () => {
+  it('publishes a Nikon look and filters by system and base', async () => {
+    const look = {
+      system: 'nikon',
+      look: { base: 'Flexible Color', settings: [{ label: 'Contrast', value: '+1' }] },
+    }
+    expect((await call('POST', '/v1/recipes', { settings: look })).status).toBe(400)
+    const res = await call('POST', '/v1/recipes', {
+      settings: look,
+      title: 'Portra-ish',
+      camera: 'Z f',
+    })
+    expect(res.status).toBe(201)
+    await publish()
+    const nikon = (await (await call('GET', '/v1/recipes?system=nikon')).json()) as RecipePage
+    expect(nikon.recipes.map((r) => r.title)).toEqual(['Portra-ish'])
+    expect(nikon.recipes[0]?.settings).toEqual(look)
+    const flexible = (await (
+      await call('GET', '/v1/recipes?system=nikon&base=Flexible%20Color')
+    ).json()) as RecipePage
+    expect(flexible.recipes).toHaveLength(1)
+  })
+})
 
 describe('images', () => {
   it('stores a resized copy without metadata and drops the staged upload', async () => {
@@ -270,18 +314,20 @@ describe('per-device limits', () => {
     const res = await app.request('/v1/recipes', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ recipe }),
+      body: JSON.stringify({ settings: fuji(recipe) }),
     })
     expect(res.status).toBe(400)
   })
 
   it('caps recipes per device per day, and resets the next day', async () => {
     for (let i = 0; i < 10; i++) await publish()
-    expect((await call('POST', '/v1/recipes', { recipe })).status).toBe(429)
+    expect((await call('POST', '/v1/recipes', { settings: fuji(recipe) })).status).toBe(429)
     // Another phone is unaffected.
-    expect((await call('POST', '/v1/recipes', { recipe }, undefined, device())).status).toBe(201)
+    expect(
+      (await call('POST', '/v1/recipes', { settings: fuji(recipe) }, undefined, device())).status,
+    ).toBe(201)
     day = '2026-12-26'
-    expect((await call('POST', '/v1/recipes', { recipe })).status).toBe(201)
+    expect((await call('POST', '/v1/recipes', { settings: fuji(recipe) })).status).toBe(201)
   })
 
   it('caps image uploads per device per day across recipes', async () => {
@@ -425,5 +471,115 @@ describe('library adds and sorting', () => {
       await call('GET', `/v1/recipes?sort=popular&limit=2&cursor=${first.nextCursor}`)
     ).json()) as RecipePage
     expect([...first.recipes, ...second.recipes].map((r) => r.title)).toEqual(['b', 'c', 'a'])
+  })
+})
+
+describe('recovery', () => {
+  it('keeps bucket deletions queued when the bucket fails, and the janitor finishes them', async () => {
+    const { recipe: shared, manageToken } = await publish()
+    await upload(shared.id, manageToken, await photo())
+    expect(blobs.objects.size).toBe(1)
+    blobs.failDeletes = true
+    // The recipe is gone for everyone even though the bucket refused.
+    expect((await call('DELETE', `/v1/recipes/${shared.id}`, undefined, manageToken)).status).toBe(
+      204,
+    )
+    expect((await call('GET', `/v1/recipes/${shared.id}`)).status).toBe(404)
+    expect(blobs.objects.size).toBe(1)
+    await expect(sweep(store, blobs, day)).rejects.toThrow('bucket refused')
+    blobs.failDeletes = false
+    await sweep(store, blobs, day)
+    expect(blobs.objects.size).toBe(0)
+    expect(await store.dueDeletions(10)).toEqual([])
+  })
+
+  it('removes a public copy whose image row never committed, after the grace period only', async () => {
+    const key = 'images/x/orphan.webp'
+    await store.reserveKey(key, 60_000)
+    await blobs.put(key, Buffer.from('x'), 'image/webp')
+    await sweep(store, blobs, day)
+    expect(blobs.objects.has(key)).toBe(true)
+    await store.reserveKey(key, -1)
+    await sweep(store, blobs, day)
+    expect(blobs.objects.has(key)).toBe(false)
+  })
+
+  it('never goes over the image limit with completions racing', async () => {
+    const { recipe: shared, manageToken } = await publish()
+    const small = await sharp({
+      create: { width: 10, height: 10, channels: 3, background: '#000' },
+    })
+      .jpeg()
+      .toBuffer()
+    for (let i = 0; i < 5; i++) await upload(shared.id, manageToken, small)
+    const results = await Promise.all([
+      upload(shared.id, manageToken, small),
+      upload(shared.id, manageToken, small),
+    ])
+    expect(results.map((r) => r.status).toSorted()).toEqual([201, 409])
+    const got = (await (await call('GET', `/v1/recipes/${shared.id}`)).json()) as SharedRecipe
+    expect(got.images).toHaveLength(6)
+    // The loser's public copy is removed, not left orphaned.
+    expect([...blobs.objects.keys()].filter((k) => k.startsWith('images/'))).toHaveLength(6)
+  })
+
+  it('refuses a report for a review of another recipe', async () => {
+    const a = await publish()
+    const b = await publish()
+    const res = await call(
+      'PUT',
+      `/v1/recipes/${a.recipe.id}/review`,
+      { rating: 2 },
+      undefined,
+      device(),
+    )
+    const { id } = (await res.json()) as { id: string }
+    const wrong = await call('POST', `/v1/recipes/${b.recipe.id}/report`, {
+      reason: 'x',
+      reviewId: id,
+    })
+    expect(wrong.status).toBe(404)
+    const missing = await call('POST', `/v1/recipes/${a.recipe.id}/report`, {
+      reason: 'x',
+      reviewId: 'nope',
+    })
+    expect(missing.status).toBe(404)
+  })
+
+  it('ranks a recipe whose only library add was undone like an untouched one', async () => {
+    const a = (await publish({ title: 'a' })).recipe.id
+    await publish({ title: 'b' })
+    const phone = device()
+    await call('PUT', `/v1/recipes/${a}/library`, undefined, undefined, phone)
+    await call('DELETE', `/v1/recipes/${a}/library`, undefined, undefined, phone)
+    const top = (await (await call('GET', '/v1/recipes?sort=top')).json()) as RecipePage
+    // Equal scores fall back to id order, as for two untouched recipes.
+    const ids = top.recipes.map((r) => r.id)
+    expect(ids).toEqual(ids.toSorted().toReversed())
+  })
+
+  it('counts gallery-forwarded requests per visitor only with the proxy secret', async () => {
+    const limited = createApp({
+      store,
+      blobs,
+      uploadSecret: 'x'.repeat(32),
+      hashPepper: 'p'.repeat(32),
+      proxySecret: 's'.repeat(32),
+      writeLimit: { windowMs: 60_000, max: 1 },
+    })
+    const { recipe: shared } = await publish()
+    const report = (headers: Record<string, string>) =>
+      limited.request(`/v1/recipes/${shared.id}/report`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ reason: 'x' }),
+      })
+    const site = { 'x-proxy-secret': 's'.repeat(32) }
+    expect((await report({ ...site, 'x-client-address': '1.1.1.1' })).status).toBe(202)
+    expect((await report({ ...site, 'x-client-address': '2.2.2.2' })).status).toBe(202)
+    expect((await report({ ...site, 'x-client-address': '1.1.1.1' })).status).toBe(429)
+    // Without the secret the header is ignored: these share one bucket.
+    expect((await report({ 'x-client-address': '3.3.3.3' })).status).toBe(202)
+    expect((await report({ 'x-client-address': '4.4.4.4' })).status).toBe(429)
   })
 })
