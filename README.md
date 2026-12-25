@@ -33,6 +33,8 @@ library never need the server. Sharing a recipe to the gallery is opt-in, has
 no accounts, and strips all metadata from sample photos. See
 [apps/api](apps/api/README.md).
 
+Where it's heading: [PLAN.md](PLAN.md).
+
 ## Quick start
 
 Firmware:
