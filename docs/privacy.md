@@ -21,7 +21,9 @@ developer or anyone else.
   device.
 - **Photos you tag with a recipe.** A photo you pick with the system photo picker is copied
   into the app's storage. A photo found with **Match photos** is not copied: the app keeps
-  only its library ID so it can show it. The app reads the camera settings in a photo's
+  only its library ID so it can show it. On Android, which can't display RAW files, the
+  app saves the JPEG preview from inside a RAF file to its storage, and keeps it while a
+  scan result or a tag still shows it. The app reads the camera settings in a photo's
   metadata on the device to match it to a recipe.
 - **Chats with the recipe assistant.** The assistant runs entirely on the device: Apple
   Foundation Models on iPhone, Gemini Nano on Android. Your prompts and its answers are not
@@ -38,12 +40,13 @@ Deleting the app deletes all of this. Photos stay in your photo library either w
 
 ## Network requests
 
-The app makes a few requests to public services. None of them carries an account, an
-advertising identifier or your data:
+The app makes a few requests to public services. None of them carries an account or an
+advertising identifier, and none sends your recipes, photos or conversations:
 
 | Service | When | What is sent |
 |---|---|---|
-| [FujiXWeekly](https://fujixweekly.com) (through WordPress.com's public API) | When you browse community recipes | The page of recipes requested |
+| [FujiXWeekly](https://fujixweekly.com) (through WordPress.com's public API) | When you browse community recipes | Your search text, the filter you picked and the page number |
+| The website of a recipe you import by link | When you import a recipe from its URL | A request for that page, to read its settings and example photos |
 | [GitHub](https://github.com/angelo-hub/fujifilm-recipe-editor/releases) | When the app checks for or downloads remote firmware | A request for the latest release |
 | [Wikipedia](https://en.wikipedia.org) | Only if you turn on the assistant's web lookup in Settings | The topic the assistant looks up (a film stock, a photographer), never your recipes or the conversation |
 
